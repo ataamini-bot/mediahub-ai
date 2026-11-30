@@ -19,19 +19,24 @@ def _keys(provider):
     return PREFIX + provider + ":next", PREFIX + provider + ":cooldown"
 
 
-def _busy():
+def _busy(provider, reason, seconds=0):
     from app.services.media_tool_providers import ToolError
-    return ToolError("provider_busy")
+    codes = {"cooldown": "provider_rate_limited", "pacing_timeout": "provider_queue_busy",
+             "coordination_unavailable": "provider_coordination_unavailable"}
+    logger.warning("Recognition access blocked: provider=%s, reason=%s, wait_seconds=%s",
+                   provider, reason, max(0, int(seconds)))
+    return ToolError(codes[reason])
 
 
 def check(provider):
     _, cooldown = _keys(provider)
     try:
         with storage() as client:
-            if client.ttl(cooldown) > 0:
-                raise _busy()
+            remaining = client.ttl(cooldown)
+            if remaining > 0:
+                raise _busy(provider, "cooldown", remaining)
     except (redis.RedisError, OSError):
-        raise _busy() from None
+        raise _busy(provider, "coordination_unavailable") from None
 
 
 def before_request(provider):
@@ -52,13 +57,13 @@ redis.call('SET', KEYS[1], now+tonumber(ARGV[1]), 'PX', ARGV[1])
 return 0
 """, 2, *keys, interval))
                 if wait < 0:
-                    raise _busy()
+                    raise _busy(provider, "cooldown", -wait)
                 if wait == 0:
                     return
                 time.sleep(min(wait / 1000, 0.5))
     except (redis.RedisError, OSError):
-        raise _busy() from None
-    raise _busy()
+        raise _busy(provider, "coordination_unavailable") from None
+    raise _busy(provider, "pacing_timeout")
 
 
 def record_limit(provider, headers):

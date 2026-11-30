@@ -21,8 +21,8 @@ class Source:
     def active(self):
         return self.status == "public" and bool(self.media_hosts)
 
-    def search_url(self, track, *, title_only=False):
-        track = track if title_only else discovery_track(track)
+    def search_url(self, track, *, title_only=False, numeric_artist=False):
+        track = track if title_only else discovery_track(track, numeric_artist=numeric_artist)
         query = str(track.get("title", "")) if title_only else " ".join((str(track.get("artist", "")), str(track.get("title", "")))).strip()
         if (not title_only and not track.get("artist")) or not track.get("title") or len(query) > 400:
             raise ValueError("invalid_music_identity")

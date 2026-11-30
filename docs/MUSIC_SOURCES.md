@@ -26,6 +26,18 @@ No new API key is required for the public-site adapters.
   30-second catalogue budget, each with an eight-second recognition timeout. A valid
   no-match can allow the next candidate; a service error stops further checks. AudD and
   older results without a Shazam key retain exact metadata matching and make no extra calls.
+- A trailing prose subtitle (at least three words, with a multi-word base title) can
+  also be omitted during discovery. Numbered parts/chapters and short unknown suffixes
+  stay intact. For a spelled-out numeric band name, the generic catalogue adapters can
+  try one numeric spelling after a successful empty search. This extra query shares
+  the original deadline and never follows a source rejection or cooldown. Numeric
+  spacing in page metadata and filenames is normalized.
+  Accepting either of these broader matches requires the **same original recording
+  key**, using up to 12 seconds from a bounded middle-file range. Matching artist/title
+  text under another key is insufficient. The displayed title and artist are preserved.
+  These checks share the existing two-fingerprint limit; no per-song alias, additional
+  provider or retained audio is introduced. Track-cache keys are versioned for this
+  discovery change; existing source cooldowns are preserved.
 - When strict discovery has no result and has made no source fingerprint calls, an
   additional 25-second artist-recovery budget searches the full title on RozMusic,
   UpMusics and Bir Music. Titles must contain at least two words. Each site contributes

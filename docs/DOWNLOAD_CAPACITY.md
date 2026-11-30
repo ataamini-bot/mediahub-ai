@@ -77,9 +77,20 @@ Recognition HTTP 429 responses establish a shared provider cooldown, respecting
 existing cooldown. Fresh uncached attempts are rejected before reserving quota
 while that cooldown is known; cached successful link results can still be used.
 The affected call is not automatically repeated and no paid fallback runs.
-`provider_busy` is distinct from `music_not_found`: the latter means recognition
-completed without a match. Coordination reduces repeat traffic but cannot
-guarantee Shazam availability or recognition accuracy.
+New recognition errors distinguish `provider_rate_limited` (upstream HTTP 429 or
+an active provider cooldown), `provider_queue_busy` (the existing 15-second local
+pacing wait expired), and `provider_coordination_unavailable` (Redis coordination
+could not be read). Their FA/EN messages are editable in the bot admin panel and
+do not expose provider names or internal connection details. `music_not_found`
+means recognition completed without a match. Historical `provider_busy` records
+remain readable; their original cause cannot be inferred from a later empty queue
+or zero cooldown. These distinctions do not change quotas, pacing or retries.
+
+Safe worker logs use `Recognition access blocked:` with `reason=cooldown`,
+`pacing_timeout` or `coordination_unavailable`; received HTTP 429 responses still
+log `Recognition provider rate limited:`. They omit provider response bodies and
+credentials. Coordination reduces repeat traffic but cannot guarantee Shazam
+availability or recognition accuracy.
 
 Redis metadata and recognition indexes are bounded to 512 entries each; public
 visibility evidence is bounded to 2,000 entries; the periodic cleanup trims

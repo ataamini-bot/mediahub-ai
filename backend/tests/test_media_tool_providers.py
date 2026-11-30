@@ -18,7 +18,7 @@ from app.services.media_tool_files import folder, input_file, remove_files
 
 
 
-@pytest.mark.parametrize("status,code", [(401, "provider_auth"), (429, "provider_busy"), (500, "provider_rejected")])
+@pytest.mark.parametrize("status,code", [(401, "provider_auth"), (429, "provider_rate_limited"), (500, "provider_rejected")])
 def test_provider_errors_never_leak_body_or_key(monkeypatch, status, code):
     client = httpx.Client
     calls = []

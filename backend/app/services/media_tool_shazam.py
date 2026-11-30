@@ -37,7 +37,7 @@ class RecognitionClient:
         async with self.client.stream(method, url, **kwargs) as response:
             if response.status_code == 429:
                 await asyncio.to_thread(record_limit, "shazamio", response.headers)
-                raise ToolError("provider_busy")
+                raise ToolError("provider_rate_limited")
             if response.status_code in (401, 403):
                 raise ToolError("provider_auth")
             if response.status_code != 200:

@@ -439,6 +439,33 @@
     "html": false,
     "scope": "tools"
   },
+  "error_provider_rate_limited": {
+    "label": "محدودیت موقت تعداد درخواست شناسایی",
+    "fa": "شناسایی آهنگ موقتاً با محدودیت تعداد درخواست روبه‌رو شده است. لطفاً کمی بعد دوباره تلاش کنید.",
+    "en": "Music recognition is temporarily rate limited. Please try again later.",
+    "fields": [],
+    "maximum": 3000,
+    "html": false,
+    "scope": "tools"
+  },
+  "error_provider_queue_busy": {
+    "label": "شلوغی نوبت شناسایی آهنگ",
+    "fa": "نوبت پردازش شناسایی آهنگ شلوغ است. لطفاً کمی بعد دوباره تلاش کنید.",
+    "en": "The music recognition queue is busy. Please try again shortly.",
+    "fields": [],
+    "maximum": 3000,
+    "html": false,
+    "scope": "tools"
+  },
+  "error_provider_coordination_unavailable": {
+    "label": "اختلال موقت بخش شناسایی آهنگ",
+    "fa": "بخش شناسایی آهنگ موقتاً در دسترس نیست. لطفاً کمی بعد دوباره تلاش کنید.",
+    "en": "Music recognition is temporarily unavailable. Please try again shortly.",
+    "fields": [],
+    "maximum": 3000,
+    "html": false,
+    "scope": "tools"
+  },
   "error_provider_busy": {
     "label": "سرویس فعلاً ظرفیت پاسخ‌گویی ندارد؛ کمی بعد تلاش کنید.",
     "fa": "سرویس فعلاً ظرفیت پاسخ‌گویی ندارد؛ کمی بعد تلاش کنید.",

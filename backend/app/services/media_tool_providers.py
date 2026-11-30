@@ -30,7 +30,7 @@ def provider_json(url, *, token, files, data, timeout=45):
                     raise ToolError("provider_auth")
                 if response.status_code == 429:
                     record_limit("audd", response.headers)
-                    raise ToolError("provider_busy")
+                    raise ToolError("provider_rate_limited")
                 if response.status_code >= 400:
                     raise ToolError("provider_rejected")
                 chunks, size = [], 0

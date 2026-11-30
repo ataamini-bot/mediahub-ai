@@ -60,7 +60,7 @@ def test_shazam_no_match_and_bad_metadata_are_explicit(response, code):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status,code", [(429, "provider_busy"), (403, "provider_auth"),
+@pytest.mark.parametrize("status,code", [(429, "provider_rate_limited"), (403, "provider_auth"),
     (500, "provider_rejected"), (302, "provider_rejected")])
 async def test_shazam_http_errors_are_bounded_sanitized_and_not_retried(status, code):
     calls = []
@@ -175,7 +175,8 @@ def test_shazam_no_match_is_bounded_and_does_not_send_short_tails(monkeypatch, t
     assert not (tmp_path / "sample.wav").exists()
 
 
-@pytest.mark.parametrize("code", ["provider_auth", "provider_busy", "provider_uncertain", "invalid_provider_result"])
+@pytest.mark.parametrize("code", ["provider_auth", "provider_busy", "provider_rate_limited",
+    "provider_queue_busy", "provider_coordination_unavailable", "provider_uncertain", "invalid_provider_result"])
 def test_service_failure_does_not_try_another_window(monkeypatch, tmp_path, code):
     source = tmp_path / "input.wav"
     write_windows(source)

@@ -15,7 +15,7 @@ import httpx
 
 from app.services import musicfa, music_source_cache as cache
 from app.services.music_source_catalog import SOURCES, BY_KEY, source_for_media
-from app.services.music_identity import discovery_track, can_verify_audio
+from app.services.music_identity import discovery_title, discovery_track, can_verify_audio, spaced_numbers
 
 logger = logging.getLogger(__name__)
 SEARCH_SECONDS = 30
@@ -96,11 +96,12 @@ def _excluded(node):
                for token in ("comment", "related", "sidebar", "advert", "suggest")) for n in node.ancestors())
 
 
-def search_pages(source, track, body, *, title_only=False):
+def search_pages(source, track, body, *, title_only=False, numeric_artist=False):
     """Rank observed search-result links, ignoring menus and related sections."""
     root = Page(body).root
-    wanted = (musicfa._artist(track["title"]) if title_only else
-              musicfa._artist(track["artist"] + " " + discovery_track(track)["title"]))
+    discovery = discovery_track(track, numeric_artist=numeric_artist)
+    wanted = (musicfa._artist(spaced_numbers(track["title"])) if title_only else
+              musicfa._artist(spaced_numbers(discovery["artist"] + " " + discovery["title"])))
     ranked = {}
     for node in root.nodes():
         if node.tag != "a" or _excluded(node):
@@ -119,9 +120,9 @@ def search_pages(source, track, body, *, title_only=False):
         for child in (article or node).nodes():
             if child.tag == "img":
                 text += " " + child.attrs.get("alt", "") + " " + unquote(urlsplit(child.attrs.get("src", "")).path).rsplit("/", 1)[-1]
-        if not wanted or not wanted <= musicfa._artist(text):
+        if not wanted or not wanted <= musicfa._artist(spaced_numbers(text)):
             continue
-        score = (int(wanted <= musicfa._artist(node.text() + " " + node.attrs.get("title", ""))),
+        score = (int(wanted <= musicfa._artist(spaced_numbers(node.text() + " " + node.attrs.get("title", "")))),
                  int("bookmark" in node.attrs.get("rel", "") or any(n.tag in {"h1", "h2", "h3", "h4", "h5"} for n in parents)))
         ranked[url] = max(score, ranked.get(url, (-1, -1)))
     return sorted(ranked, key=ranked.get, reverse=True)[:2 if title_only else 1]
@@ -141,8 +142,8 @@ def _file_name(source, url):
 
 
 def _file_identity(source, url, track):
-    actual = musicfa._artist(_file_name(source, url))
-    wanted = musicfa._artist(track["artist"] + " " + track["title"])
+    actual = musicfa._artist(spaced_numbers(_file_name(source, url)))
+    wanted = musicfa._artist(spaced_numbers(track["artist"] + " " + track["title"]))
     return bool(wanted and actual == wanted)
 
 
@@ -183,9 +184,18 @@ def _cooldown(source, error):
 
 def _search(source, track, deadline, control, *, title_only=False):
     try:
+        variants = [False]
+        if not title_only and discovery_track(track, numeric_artist=True)["artist"] != track["artist"]:
+            variants.append(True)
         with musicfa._client() as client:
-            body = musicfa._html(client, source.search_url(track, title_only=title_only), deadline, allowed=source.allows, check_cancelled=control)
-        return SearchPages(search_pages(source, track, body, title_only=title_only))
+            for numeric in variants:
+                control()
+                url = source.search_url(track, title_only=title_only, numeric_artist=numeric)
+                body = musicfa._html(client, url, deadline, allowed=source.allows, check_cancelled=control)
+                pages = search_pages(source, track, body, title_only=title_only, numeric_artist=numeric)
+                if pages:
+                    return SearchPages(pages)
+        return SearchPages()
     except SearchStopped:
         return SearchPages(available=False)
     except (musicfa.MusicFaError, httpx.HTTPError, ValueError, TypeError) as error:
@@ -198,16 +208,24 @@ def _resolve(source, track, page_url, deadline, control, verify_sample=None):
         with musicfa._client() as client:
             body = musicfa._html(client, page_url, deadline, allowed=source.allows, check_cancelled=control)
             urls = download_links(source, track, body, page_url)
-            needs_audio_match = False
-            broader = discovery_track(track)
-            if not urls and verify_sample is not None and broader["title"] != track["title"]:
-                urls = download_links(source, broader, body, page_url)
-                needs_audio_match = bool(urls)
+            needs_audio_match = strict_proof = False
+            if not urls and verify_sample is not None:
+                for numeric in (False, True):
+                    broader = discovery_track(track, numeric_artist=numeric)
+                    if broader["title"] == track["title"] and broader["artist"] == track["artist"]:
+                        continue
+                    urls = download_links(source, broader, body, page_url)
+                    if urls:
+                        needs_audio_match = True
+                        strict_proof = (broader["artist"] != track["artist"]
+                                        or broader["title"] != discovery_title(track["title"]))
+                        break
             if not urls:
                 return None
+            verify = (lambda path: verify_sample(path, require_key=True)) if strict_proof else verify_sample
             details = musicfa._probe_details(client, urls[0], deadline, allowed=source.allows,
                 check_cancelled=control, strict_320=False,
-                verify_sample=verify_sample if needs_audio_match else None)
+                verify_sample=verify if needs_audio_match else None, verify_middle=strict_proof)
             duration, size = details["duration"], details["size_bytes"]
             expected = track.get("duration")
             if expected is not None and (not math.isfinite(float(expected)) or
@@ -217,7 +235,8 @@ def _resolve(source, track, page_url, deadline, control, verify_sample=None):
                     "title": str(track["title"])[:200], "channel": str(track["artist"])[:150],
                     "url": urls[0], "page_url": page_url, "duration": duration, "size_bytes": size,
                     "source_bitrate": details["source_bitrate"],
-                    "identity_match": "audio" if needs_audio_match else "metadata"}
+                    "identity_match": "audio" if needs_audio_match else "metadata",
+                    **({"verified_recording_key": track["recognition_key"]} if strict_proof else {})}
     except SearchStopped:
         return SearchPages(available=False)
     except (musicfa.MusicFaError, httpx.HTTPError, ValueError, TypeError) as error:
@@ -237,7 +256,7 @@ def _musicfa(track, deadline, control):
 
 
 def _cache_key(track):
-    identity = ["artist-proof-v1", sorted(musicfa._artist(track.get("artist", ""))), sorted(musicfa._words(track.get("title", ""))),
+    identity = ["discovery-proof-v2", sorted(musicfa._artist(track.get("artist", ""))), sorted(musicfa._words(track.get("title", ""))),
                 track.get("duration"), track.get("recognition_key"), track.get("recognition_provider")]
     return "track:" + hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
 

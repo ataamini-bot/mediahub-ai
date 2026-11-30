@@ -170,6 +170,12 @@ Update, rollback and uninstall refuse to interrupt pending or processing tool re
 ## Acceptance before enabling for customers
 
 Automated tests use synthetic fixtures and stubbed providers; they incur no API charges.
+Public catalogue discovery can reconcile a prose title translation or a spelled-out
+numeric band name with source metadata only after the source audio returns the same
+recording key. See [Music sources](MUSIC_SOURCES.md) for limits and cleanup, and
+[Download capacity](DOWNLOAD_CAPACITY.md) for the distinct rate-limit, pacing and
+coordination failure codes. Existing generic capacity errors are not reclassified.
+
 The operator should perform a real music test after choosing the provider: verify that the
 full track differs from the submitted sample, required formats work and temporary files
 are removed. Recognition accuracy and source availability still require live acceptance.
