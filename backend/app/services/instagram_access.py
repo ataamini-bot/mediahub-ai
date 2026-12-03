@@ -165,6 +165,28 @@ def media_downloader(source_url, options):
         with yt_dlp.YoutubeDL(dict(options)) as downloader:
             if instagram:
                 original_urlopen = downloader.urlopen
+                original_extract = downloader.extract_info
+
+                def reuse_extraction(url, download=True, ie_key=None, extra_info=None,
+                                    process=True, force_generic_extractor=False):
+                    from app.services.instagram_metadata import read
+                    cached = None if force_generic_extractor or ie_key not in (None, "Instagram") else read(url)
+                    if cached is not None:
+                        check_instagram_access(source_url)
+                        logger.warning("Instagram metadata reused: download=%s, process=%s", bool(download), bool(process))
+                        if process:
+                            return downloader.process_ie_result(cached, download=download, extra_info=extra_info)
+                        return {**cached, "__mediahub_cached_instagram": True}
+                    extra = {}
+                    if ie_key is not None:
+                        extra["ie_key"] = ie_key
+                    if extra_info is not None:
+                        extra["extra_info"] = extra_info
+                    if force_generic_extractor:
+                        extra["force_generic_extractor"] = True
+                    return original_extract(url, download=download, process=process, **extra)
+
+                downloader.extract_info = reuse_extraction
 
                 def guarded_urlopen(request):
                     check_instagram_access(source_url)
@@ -176,6 +198,8 @@ def media_downloader(source_url, options):
                     except Exception as exc:
                         limited = rate_limit_error(exc, source_url)
                         if limited:
+                            logger.warning("Instagram request rejected: stage=%s",
+                                           "metadata" if is_instagram_url(request_url) else "media")
                             raise limited from None
                         raise
 

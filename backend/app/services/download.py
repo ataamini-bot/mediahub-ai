@@ -1561,6 +1561,8 @@ def _get_instagram_raw_info(source_url: str) -> dict[str, Any] | None:
             if raw_info.get("_type") == "playlist":
                 # Gallery detection and quality selection both consume these entries.
                 raw_info["entries"] = list(raw_info.get("entries") or [])
+        from app.services.instagram_metadata import remember
+        remember(source_url, raw_info)
         return raw_info
     except InstagramRateLimited:
         raise

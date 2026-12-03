@@ -55,7 +55,7 @@ card can be shown without fetching another clip.
 | Public file lifetime | 60 minutes | Expire output references and public-availability evidence |
 | Download queue capacity | 200 | Bound downloads and recognition work awaiting/running; paused downloads and undelivered outputs count |
 | Concurrent link checks | 4 | Shared Redis limit for metadata extraction |
-| Link metadata lifetime | 120 seconds | Cache metadata and positive link-recognition results; zero disables these caches |
+| Link metadata lifetime | 120 seconds | Cache metadata, the public Instagram API-to-Worker extraction handoff and positive link-recognition results; zero disables these caches |
 | Instagram request interval | 1000 ms | Space requests to Instagram metadata endpoints across processes; CDN media reads retain normal speed |
 | Recognition request interval | 1000 ms | Space calls to the configured recognizer across processes |
 | Download processes | 2 | Applied after a safe Worker restart; one separate process remains for recognition/short tasks |
@@ -96,6 +96,11 @@ Redis metadata and recognition indexes are bounded to 512 entries each; public
 visibility evidence is bounded to 2,000 entries; the periodic cleanup trims
 durable reusable outputs to 2,000 entries.
 Metadata payloads are limited to 256 KiB and recognition results to 64 KiB.
+The Instagram extraction handoff has a separate bound of 128 snapshots, 256 KiB
+each, using the same metadata lifetime (maximum 600 seconds). It retains only
+validated metadata and temporary CDN URLs; cache reads never extend their
+lifetime. Worker downloads still obey known cooldowns and normal cleanup. See
+[Public Instagram downloads](INSTAGRAM_DOWNLOADS.md) for reuse and stage logs.
 Leases expire after process failure; metadata leases renew while extraction runs.
 
 ## Pinterest song recognition
