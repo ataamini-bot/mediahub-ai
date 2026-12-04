@@ -83,6 +83,7 @@ from app.handlers.admin import (
 from app.handlers.admin_settings import (
     router as admin_settings_router,
 )
+from app.handlers.admin_instagram_backup import router as admin_instagram_backup_router
 from app.handlers.admin_experience import (
     router as admin_experience_router,
 )
@@ -216,6 +217,7 @@ dp.include_router(
 dp.include_router(
     admin_settings_router
 )
+dp.include_router(admin_instagram_backup_router)
 dp.include_router(
     admin_experience_router
 )
@@ -284,7 +286,8 @@ class DownloadMessageFilter(
 
 def download_error_text(exc: Exception) -> str:
     code = exc.detail.get("code") if isinstance(exc, BackendAPIError) and isinstance(exc.detail, dict) else str(exc)
-    if code in {"instagram_rate_limited", "download_queue_full", "telegram_cached_file_expired"}:
+    if code in {"instagram_rate_limited", "download_queue_full", "telegram_cached_file_expired",
+                "instagram_backup_pending", "instagram_backup_limit", "instagram_backup_unavailable"}:
         from app.tool_texts import tool_text
         return tool_text("error_" + code)
     if not isinstance(exc, BackendAPIError) or not isinstance(exc.detail, dict):

@@ -51,6 +51,8 @@ async def configure(db, payload):
         tools = await reconcile_restored_tools(db)
         from app.services.download_capacity import clear_restored_outputs
         await clear_restored_outputs(db)
+        from app.services.instagram_backup_config import disable_after_restore
+        await disable_after_restore(db)
         AuditService(db).record(action="system.database_restored", target_type="database",
             details={"unfinished_jobs_cancelled": result.rowcount, "credit_notices_uncertain": notices,
                      "media_tools_cancelled": tools, **broadcasts})

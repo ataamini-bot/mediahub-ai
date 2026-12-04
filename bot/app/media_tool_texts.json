@@ -12410,5 +12410,210 @@
     "maximum": 1000,
     "html": false,
     "scope": "common"
+  },
+  "error_instagram_backup_pending": {
+    "label": "این ویدئو در حال آماده‌شدن است. حدود نیم دقیقه بعد دوباره هم",
+    "fa": "این ویدئو در حال آماده‌شدن است. حدود نیم دقیقه بعد دوباره همین لینک را بفرستید.",
+    "en": "This video is being prepared. Send the same link again in about 30 seconds.",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
+  },
+  "error_instagram_backup_limit": {
+    "label": "ظرفیت دریافت از منبع پشتیبان امروز یا این ماه تکمیل شده است.",
+    "fa": "ظرفیت دریافت از منبع پشتیبان امروز یا این ماه تکمیل شده است. لطفاً بعداً تلاش کنید یا فایل را مستقیم بفرستید.",
+    "en": "The backup source has reached its daily or monthly allowance. Try later or send the file directly.",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
+  },
+  "error_instagram_backup_unavailable": {
+    "label": "دریافت این ویدئو از مسیر پشتیبان فعلاً ممکن نشد. کمی بعد تلا",
+    "fa": "دریافت این ویدئو از مسیر پشتیبان فعلاً ممکن نشد. کمی بعد تلاش کنید یا فایل را مستقیم بفرستید.",
+    "en": "The backup source could not provide this video right now. Try later or send the file directly.",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_title": {
+    "label": "🌐 پشتیبان اینستاگرام",
+    "fa": "🌐 پشتیبان اینستاگرام",
+    "en": "🌐 Instagram backup",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_panel": {
+    "label": "🌐 پشتیبان ریلزهای عمومی — Bright Data",
+    "fa": "🌐 پشتیبان ریلزهای عمومی — Bright Data\nوضعیت: {enabled}\nکلید: {key_status}\nدرخواست امروز: {day_used} / {daily}\nدرخواست این ماه: {month_used} / {monthly}\n\nفقط هنگام محدودشدن مسیر اصلی استفاده می‌شود. سقف‌ها بر اساس UTC و تعداد درخواست جدید هستند؛ درخواست ناموفق یا نامشخص هم شمرده می‌شود.\nاین سقف‌ها تضمین رایگان‌بودن نیستند؛ اعتبار حساب بین سرویس‌های Bright Data مشترک است. برای استفاده بدون هزینه، حساب را بدون موجودی پولی و شارژ خودکار نگه دارید. پس از بازیابی بکاپ، این اتصال خاموش می‌شود.\nفایل‌ها پس از ارسال حذف می‌شوند.",
+    "en": "🌐 Public Reels backup — Bright Data\nStatus: {enabled}\nAPI key: {key_status}\nToday: {day_used} / {daily}\nThis month: {month_used} / {monthly}\n\nUsed only when the direct route is rate limited. UTC limits count new requests, including failed or uncertain attempts.\nThese caps do not guarantee free usage: Bright Data credits are shared across services. For no-cost use, keep the account without paid balance or automatic recharge. Restoring a backup disables this connection.\nMedia files are deleted after delivery.",
+    "fields": [
+      "daily",
+      "day_used",
+      "enabled",
+      "key_status",
+      "month_used",
+      "monthly"
+    ],
+    "maximum": 2000,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_on": {
+    "label": "فعال",
+    "fa": "فعال",
+    "en": "Enabled",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_off": {
+    "label": "خاموش",
+    "fa": "خاموش",
+    "en": "Disabled",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_present": {
+    "label": "ثبت شده",
+    "fa": "ثبت شده",
+    "en": "Configured",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_missing": {
+    "label": "ثبت نشده",
+    "fa": "ثبت نشده",
+    "en": "Missing",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_enable": {
+    "label": "فعال‌کردن پشتیبان",
+    "fa": "فعال‌کردن پشتیبان",
+    "en": "Enable backup",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_disable": {
+    "label": "خاموش‌کردن پشتیبان",
+    "fa": "خاموش‌کردن پشتیبان",
+    "en": "Disable backup",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_key": {
+    "label": "ثبت یا تغییر کلید API",
+    "fa": "ثبت یا تغییر کلید API",
+    "en": "Set or replace API key",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_daily": {
+    "label": "سقف درخواست روزانه",
+    "fa": "سقف درخواست روزانه",
+    "en": "Daily request limit",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_monthly": {
+    "label": "سقف درخواست ماهانه",
+    "fa": "سقف درخواست ماهانه",
+    "en": "Monthly request limit",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_remove": {
+    "label": "خاموش‌کردن و حذف کلید",
+    "fa": "خاموش‌کردن و حذف کلید",
+    "en": "Disable and remove key",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_refresh": {
+    "label": "تازه‌سازی وضعیت",
+    "fa": "تازه‌سازی وضعیت",
+    "en": "Refresh status",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_back": {
+    "label": "بازگشت به تنظیمات",
+    "fa": "بازگشت به تنظیمات",
+    "en": "Back to settings",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_prompt_token": {
+    "label": "کلید API حساب Bright Data را بفرستید. پیام حاوی کلید در صورت",
+    "fa": "کلید API حساب Bright Data را بفرستید. پیام حاوی کلید در صورت امکان حذف می‌شود و کلید در دیتابیس رمزگذاری خواهد شد. ثبت کلید، پشتیبان را فعال نمی‌کند.",
+    "en": "Send your Bright Data API key. The key message will be deleted when possible and the key encrypted in the database. Adding a key does not enable the backup.",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_prompt_daily_limit": {
+    "label": "سقف روزانه را بین ۱ تا ۵۰۰ درخواست بفرستید.",
+    "fa": "سقف روزانه را بین ۱ تا ۵۰۰ درخواست بفرستید.",
+    "en": "Send a daily limit between 1 and 500 requests.",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_prompt_monthly_limit": {
+    "label": "سقف ماهانه را بین ۱ تا ۵۰۰۰ درخواست بفرستید.",
+    "fa": "سقف ماهانه را بین ۱ تا ۵۰۰۰ درخواست بفرستید.",
+    "en": "Send a monthly limit between 1 and 5000 requests.",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_denied": {
+    "label": "دسترسی مدیریت تنظیمات ندارید.",
+    "fa": "دسترسی مدیریت تنظیمات ندارید.",
+    "en": "Settings management permission required.",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_error": {
+    "label": "تغییر ثبت نشد. کلید و سقف‌ها را بررسی کنید؛ برای فعال‌کردن، ",
+    "fa": "تغییر ثبت نشد. کلید و سقف‌ها را بررسی کنید؛ برای فعال‌کردن، ابتدا کلید را ثبت کنید. اگر تنظیمات هم‌زمان عوض شده‌اند، پنل را دوباره باز کنید.",
+    "en": "The change was not saved. Check the key and limits; add a key before enabling. Reopen this panel if settings changed concurrently.",
+    "fields": [],
+    "maximum": 1000,
+    "html": false,
+    "scope": "common"
   }
 }

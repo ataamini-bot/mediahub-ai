@@ -11,7 +11,7 @@ from app.models.user import User, UserStatus
 from app.services.managed_settings import ensure_public_operation, get_managed_setting
 from app.services.media_tool_config import read_config, provider_configured
 from app.services.media_tool_files import folder, input_file, remove_files, root
-from app.services.instagram_access import InstagramRateLimited, check_instagram_access
+from app.services.instagram_access import InstagramRateLimited, check_download_access as check_instagram_access
 
 
 class MediaToolError(RuntimeError):
@@ -77,8 +77,8 @@ async def submit(db, data):
         if not cached_result:
             try:
                 await asyncio.to_thread(check_instagram_access, options["source_url"])
-            except InstagramRateLimited:
-                raise MediaToolError("instagram_rate_limited", 503) from None
+            except InstagramRateLimited as exc:
+                raise MediaToolError(exc.code, 503) from None
     if not cached_result:
         from app.services.recognition_access import check
         from app.services.media_tool_providers import ToolError

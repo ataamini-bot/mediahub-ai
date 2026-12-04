@@ -6,6 +6,7 @@ from app.models.admin import (
     AdminRolePermission,
 )
 from app.models.app_setting import ApplicationSetting
+from app.models.source_request import SourceRequest
 from app.models.audit_log import AuditLog
 from app.models.bot_experience import (
     HomeButton,

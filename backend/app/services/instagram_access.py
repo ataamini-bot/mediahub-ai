@@ -96,6 +96,23 @@ def check_instagram_access(source_url):
             raise InstagramRateLimited(remaining)
 
 
+def check_download_access(source_url):
+    """Admission only. The actual direct request remains subject to cooldown."""
+    try:
+        check_instagram_access(source_url)
+    except InstagramRateLimited:
+        from app.services.instagram_metadata import read
+        cached = read(source_url)
+        if cached and cached.get("__mediahub_provider") == "brightdata":
+            from app.services.instagram_backup import media_access
+            media_access()
+            return
+        from app.services.instagram_backup import configured, media_access
+        if not configured(source_url):
+            raise
+        media_access()
+
+
 def _errors(exc):
     pending, seen = [exc], set()
     while pending and len(seen) < 16:
@@ -160,19 +177,29 @@ def rate_limit_error(exc, source_url):
 def media_downloader(source_url, options):
     """Use the existing yt-dlp profile; stop before its fallback or retry on 429."""
     instagram = is_instagram_url(source_url)
-    check_instagram_access(source_url)
+    check_download_access(source_url)
     try:
         with yt_dlp.YoutubeDL(dict(options)) as downloader:
             if instagram:
                 original_urlopen = downloader.urlopen
                 original_extract = downloader.extract_info
+                backup_mode = False
+                media_started = False
 
                 def reuse_extraction(url, download=True, ie_key=None, extra_info=None,
                                     process=True, force_generic_extractor=False):
+                    nonlocal backup_mode
                     from app.services.instagram_metadata import read
                     cached = None if force_generic_extractor or ie_key not in (None, "Instagram") else read(url)
+                    if cached is not None and not cached.get("__mediahub_provider") and remaining_seconds():
+                        cached = None
                     if cached is not None:
-                        check_instagram_access(source_url)
+                        backup_mode = cached.get("__mediahub_provider") == "brightdata"
+                        if backup_mode:
+                            from app.services.instagram_backup import media_access
+                            media_access()
+                        else:
+                            check_instagram_access(source_url)
                         logger.warning("Instagram metadata reused: download=%s, process=%s", bool(download), bool(process))
                         if process:
                             return downloader.process_ie_result(cached, download=download, extra_info=extra_info)
@@ -184,15 +211,38 @@ def media_downloader(source_url, options):
                         extra["extra_info"] = extra_info
                     if force_generic_extractor:
                         extra["force_generic_extractor"] = True
-                    return original_extract(url, download=download, process=process, **extra)
+                    try:
+                        check_instagram_access(source_url)
+                        return original_extract(url, download=download, process=process, **extra)
+                    except Exception as exc:
+                        limited = rate_limit_error(exc, source_url)
+                        if not limited or media_started or force_generic_extractor or ie_key not in (None, "Instagram"):
+                            raise
+                        from app.services.instagram_backup import configured, metadata
+                        if not configured(url):
+                            raise limited from None
+                        raw = metadata(url)
+                        backup_mode = True
+                        if process:
+                            return downloader.process_ie_result(raw, download=download, extra_info=extra_info)
+                        return raw
 
                 downloader.extract_info = reuse_extraction
 
                 def guarded_urlopen(request):
-                    check_instagram_access(source_url)
+                    nonlocal media_started
                     request_url = getattr(request, "url", str(request))
+                    if backup_mode:
+                        from app.services.instagram_metadata import _cdn
+                        from app.services.instagram_backup import media_access
+                        media_access()
+                        _cdn(request_url)  # Backup permits CDN media only, never another post extraction.
+                    else:
+                        check_instagram_access(source_url)
                     if is_instagram_url(request_url):
                         pace_instagram()
+                    else:
+                        media_started = True
                     try:
                         return original_urlopen(request)
                     except Exception as exc:
@@ -200,6 +250,9 @@ def media_downloader(source_url, options):
                         if limited:
                             logger.warning("Instagram request rejected: stage=%s",
                                            "metadata" if is_instagram_url(request_url) else "media")
+                            if backup_mode:
+                                from app.services.instagram_backup import media_access
+                                media_access(limited.retry_after)
                             raise limited from None
                         raise
 

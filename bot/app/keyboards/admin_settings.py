@@ -1,5 +1,6 @@
 from app.localization import tr as _tr, localized_collection as _localized_collection
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from app.tool_texts import tool_text
 
 from app.admin_runtime_settings import (
     RUNTIME_SETTINGS,
@@ -28,6 +29,8 @@ def build_runtime_settings_keyboard(
                 ],
             ]
         )
+        keyboard_rows.append([InlineKeyboardButton(text=tool_text("backup_title"),
+            callback_data="admin:igbackup:open")])
 
     if can_manage_channels:
         keyboard_rows.append(

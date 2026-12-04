@@ -135,6 +135,8 @@ def _entry(data, *, nested=False):
     result = {**_scalars(data, INFO_FIELDS), "id": str(data["id"]), "_type": kind,
               "extractor": "Instagram", "extractor_key": "Instagram",
               "http_headers": _headers(data.get("http_headers"))}
+    if data.get("__mediahub_provider") == "brightdata" and kind == "video":
+        result["__mediahub_provider"] = "brightdata"
     if kind == "playlist":
         entries = data.get("entries")
         if not isinstance(entries, list) or not 1 <= len(entries) <= 40:
@@ -172,7 +174,11 @@ def remember(url, raw):
         ttl = _ttl()
         if not ttl:
             return False
-        encoded = json.dumps({"created": time.time(), "info": info}, ensure_ascii=False, allow_nan=False)
+        created = float(raw.get("__mediahub_origin_time", time.time())) if info.get("__mediahub_provider") else time.time()
+        age = time.time() - created
+        if not math.isfinite(age) or age < 0 or age >= ttl:
+            return False
+        encoded = json.dumps({"created": created, "info": info}, ensure_ascii=False, allow_nan=False)
         if len(encoded.encode()) > MAX_BYTES:
             return False
         with _storage() as client:

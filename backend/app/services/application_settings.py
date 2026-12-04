@@ -155,6 +155,13 @@ class ApplicationSettingsService:
         normalized_key = self.normalize_key(key)
         normalized_category = self.normalize_category(category)
 
+        if normalized_key.startswith("sources."):
+            from app.services.instagram_backup_config import validate
+            try:
+                value = validate(normalized_key, value, is_sensitive, normalized_category)
+            except ValueError as exc:
+                raise SettingValidationError("Invalid external-source setting") from exc
+
         if normalized_key.startswith("tools."):
             from app.services.media_tool_config import KINDS, ToolConfiguration
             parts = normalized_key.split(".")

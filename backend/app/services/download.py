@@ -38,7 +38,7 @@ from app.services.media_formats import (
     output_format_kind,
 )
 from app.services.instagram_formats import instagram_video_choices
-from app.services.instagram_access import InstagramRateLimited, check_instagram_access, media_downloader
+from app.services.instagram_access import InstagramRateLimited, check_download_access as check_instagram_access, media_downloader
 from app.workers.tasks.download import (
     cleanup_paused_download,
     download_task,
