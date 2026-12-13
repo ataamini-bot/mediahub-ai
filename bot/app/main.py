@@ -84,7 +84,10 @@ from app.handlers.admin import (
 from app.handlers.admin_settings import (
     router as admin_settings_router,
 )
-from app.handlers.admin_instagram_backup import router as admin_instagram_backup_router
+from app.handlers.admin_instagram_backup import (
+    open_instagram_backup,
+    router as admin_instagram_backup_router,
+)
 from app.handlers.admin_experience import (
     router as admin_experience_router,
 )
@@ -197,6 +200,12 @@ dp.callback_query.outer_middleware(InterfaceCallbacks(dp.storage.redis))
 dp.message.register(
     restore_main_menu,
     Command("menu", "منو"),
+    F.chat.type == "private",
+)
+
+dp.message.register(
+    open_instagram_backup,
+    Command("igbackup"),
     F.chat.type == "private",
 )
 
@@ -350,6 +359,16 @@ def download_error_text(exc: Exception) -> str:
         return _tr("⏸ دریافت دانلود جدید موقتاً غیرفعال است.")
 
     return str(exc.detail.get("message") or exc)[:1000]
+
+
+def download_retry_text(exc: Exception) -> str:
+    text = download_error_text(exc)
+    if isinstance(exc, BackendAPIError) and isinstance(exc.detail, dict):
+        seconds = exc.detail.get("retry_after")
+        if exc.detail.get("code") == "instagram_rate_limited" and type(seconds) is int and seconds > 0:
+            from app.tool_texts import tool_text
+            text += "\n\n" + tool_text("reel_retry_time", minutes=(seconds + 59) // 60)
+    return text
 
 
 def download_error_markup(exc: Exception):
@@ -5043,6 +5062,58 @@ async def quality_callback(callback: CallbackQuery) -> None:
     await _switch_video_picker(callback, token, selection, height=height)
 
 
+async def _offer_cached_reel(status: Message, source_url: str, user_id: int, exc: Exception) -> bool:
+    """Expose only the confirmed variants returned for this rate-limited URL."""
+    if not isinstance(exc, BackendAPIError) or not isinstance(exc.detail, dict):
+        return False
+    options = exc.detail.get("cached_reels")
+    if exc.status_code != 503 or not isinstance(options, list):
+        return False
+    from app.tool_texts import tool_text
+    choices = [item for item in options[:16] if isinstance(item, dict)
+               and type(item.get("height")) is int and 0 < item["height"] <= 2160
+               and item.get("output_format") in (None, "mp4")
+               and type(item.get("size")) is int and 0 < item["size"] <= MAX_DOWNLOAD_SIZE_BYTES]
+    if not choices:
+        return False
+    token = add_pending_selection(source_url, telegram_id=user_id, media_info={"media_type": "video"})
+    PENDING_SELECTIONS[token].update(cached_reels=choices, cached_message=(status.chat.id, status.message_id))
+    rows = []
+    for index, option in enumerate(choices):
+        label = tool_text("reel_cached_compatible" if option["output_format"] else "reel_cached_original")
+        quality = normalize_quality_label(option["height"])
+        size = format_file_size(option["size"])
+        rows.append([InlineKeyboardButton(text=f"{quality} · {label} · {size}",
+                                          callback_data=f"reel_file:{token}:{index}")])
+    if await safe_edit_message(status, html.escape(tool_text("reel_cached_menu")),
+                               reply_markup=InlineKeyboardMarkup(inline_keyboard=rows)):
+        return True
+    PENDING_SELECTIONS.pop(token, None)
+    return False
+
+
+@dp.callback_query(F.data.startswith("reel_file:"))
+async def cached_reel_callback(callback: CallbackQuery) -> None:
+    match = re.fullmatch(r"reel_file:([a-f0-9]{10}):([0-9]{1,2})", callback.data or "")
+    if not match:
+        await callback.answer(_tr("❌ درخواست نامعتبر است."), show_alert=True)
+        return
+    token, index = match[1], int(match[2])
+    selection = await _selection_for_callback(callback, token)
+    if not selection:
+        return
+    choices = selection.get("cached_reels") or []
+    message = callback.message
+    if (selection.get("cached_message") != (message.chat.id, message.message_id)
+            or index >= len(choices) or PENDING_SELECTIONS.pop(token, None) is not selection):
+        await callback.answer(_tr("⏰ این درخواست منقضی شده است."), show_alert=True)
+        return
+    option = choices[index]
+    height = option["height"]
+    selection.update(device_height=height, sizes={height: option["size"]})
+    await _deliver_selected_video(callback, selection, option["output_format"], cache_only=True)
+
+
 @dp.callback_query(F.data.startswith("video_os:"))
 async def video_device_callback(callback: CallbackQuery) -> None:
     parts = (callback.data or "").split(":")
@@ -5060,7 +5131,10 @@ async def video_device_callback(callback: CallbackQuery) -> None:
     if PENDING_SELECTIONS.pop(token, None) is None:
         await callback.answer(_tr("⏰ این درخواست منقضی شده است."), show_alert=True)
         return
-    output_format = VIDEO_DEVICES[device][2]
+    await _deliver_selected_video(callback, selection, VIDEO_DEVICES[device][2])
+
+
+async def _deliver_selected_video(callback, selection, output_format, *, cache_only=False):
     source_url = selection["source_url"]
     height = selection["device_height"]
     quality = normalize_quality_label(height)
@@ -5107,6 +5181,7 @@ async def video_device_callback(callback: CallbackQuery) -> None:
                     playlist_index
                 ),
                 estimated_size_bytes=estimated_size,
+                **({"cache_only": True} if cache_only else {}),
             )
         )
 
@@ -5198,7 +5273,7 @@ async def video_device_callback(callback: CallbackQuery) -> None:
             )[:1000]
         )
 
-        error_text = download_error_text(exc)
+        error_text = download_retry_text(exc)
 
         if (
             is_youtube_url(
@@ -5661,9 +5736,12 @@ async def download_handler(
             f"{exc}"
         )
 
+        if await _offer_cached_reel(status_message, source_url, message.from_user.id, exc):
+            return
+
         safe_error = (
             html.escape(
-                download_error_text(exc)
+                download_retry_text(exc)
             )
         )
 

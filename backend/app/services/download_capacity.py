@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import re
+from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from sqlalchemy import and_, delete, func, or_, select, text
@@ -23,6 +24,11 @@ from app.services.managed_settings import get_managed_setting
 logger = logging.getLogger(__name__)
 ADMISSION_LOCK = 764839231
 ACTIVE = (Status.PENDING, Status.PROCESSING, Status.PAUSED)
+
+
+class CachedOutputExpired(DownloadAccessError):
+    code = "telegram_cached_file_expired"
+    status_code = 409
 
 
 class DownloadQueueFull(DownloadAccessError):
@@ -103,6 +109,31 @@ def output_key(job, *, verified_public=False):
     return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
 
 
+async def cached_reel_choices(db, url):
+    """Offer confirmed standard video renditions only, without exposing Telegram IDs."""
+    from app.services.instagram_backup import canonical
+    if not canonical(url) or not public_source_key(url):
+        return []
+    if not await get_managed_setting(db, "downloads.public_reuse"):
+        return []
+    # Match the bot's video picker. A bounded primary-key lookup avoids scanning
+    # historical downloads and never trusts another user's source URL or title.
+    variants = {}
+    for height, quality in ((2160, "4K"), (1440, "2K"), (1080, "1080p"), (720, "720p"),
+                            (480, "480p"), (360, "360p"), (240, "240p"), (144, "144p")):
+        for output in (None, "mp4"):
+            key = output_key(SimpleNamespace(source_url=url, media_type="video",
+                format_id=None, playlist_index=None, quality=quality,
+                output_format=output, delivery_kind="document"))
+            variants[key] = {"height": height, "output_format": output}
+    rows = await db.execute(select(PublicOutput.key, PublicOutput.file_size).where(
+        PublicOutput.key.in_(variants), PublicOutput.expires_at > datetime.now(timezone.utc),
+        PublicOutput.file_kind == "document", PublicOutput.file_id.is_not(None),
+        PublicOutput.file_id != "", PublicOutput.file_size > 0))
+    sizes = dict(rows.all())
+    return [{**variant, "size": sizes[key]} for key, variant in variants.items() if key in sizes]
+
+
 async def capacity_lock(db):
     await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": ADMISSION_LOCK})
 
@@ -145,7 +176,7 @@ def _live_leader(leader, now):
             and leader.completed_at and (now - leader.completed_at).total_seconds() < 300)
 
 
-async def prepare_job(db, job, entitlement):
+async def prepare_job(db, job, entitlement, *, cache_only=False):
     """Return True only for a job that needs its own worker task. No commits."""
     await capacity_lock(db)
     await ensure_queue_space(db, exclude_id=job.id)
@@ -160,6 +191,10 @@ async def prepare_job(db, job, entitlement):
             job.public_output_key = key
             logger.info("Public output reused")
             return False
+    if cache_only:
+        # A stale Telegram-only button must never start an upstream request,
+        # spend a provider reservation, or attach to a pending download.
+        raise CachedOutputExpired("The previously delivered video is no longer available")
     if key:
         job.public_output_key = key
         if output and output.expires_at > now and not output.file_id:

@@ -290,3 +290,49 @@ async def test_duplicate_worker_delivery_cannot_start_source_work_twice(traffic)
         owner = current.execution_token
     assert not _set_processing(job.id, allow_retry=True, task_id="different-delivery")
     assert _set_processing(job.id, allow_retry=True, task_id=owner)
+
+
+@pytest.mark.asyncio
+async def test_rate_limited_reel_offers_only_confirmed_variants_and_rechecks_at_click(traffic, monkeypatch):
+    from app.api import downloads
+    from app.services import download
+    from app.services.instagram_access import InstagramRateLimited
+    from fastapi import HTTPException
+    from unittest.mock import AsyncMock
+
+    first = await request(traffic, 0)
+    await publish(traffic, first.id)
+    converted = await request(traffic, 0, quality="1080p", output_format="mp4")
+    await publish(traffic, converted.id)
+    await request(traffic, 0, quality="480p")  # queued, no confirmed Telegram receipt
+    queued = traffic.queued.call_count
+    monkeypatch.setattr(downloads, "ensure_public_operation", AsyncMock())
+    monkeypatch.setattr(download, "check_instagram_access", Mock(side_effect=InstagramRateLimited(355)))
+    monkeypatch.setattr(downloads, "bounded_media_info", Mock(side_effect=InstagramRateLimited(355)))
+    async with AsyncSessionLocal() as db:
+        with pytest.raises(HTTPException) as limited:
+            await downloads.get_media_info(url=traffic.url + "?igsh=abc", playlist_index=None,
+                telegram_id=traffic.users[1].telegram_id, db=db)
+        assert limited.value.status_code == 503
+        assert limited.value.detail == {"code": "instagram_rate_limited", "retry_after": 355,
+            "cached_reels": [{"height": 1080, "output_format": "mp4", "size": 1024},
+                             {"height": 720, "output_format": None, "size": 1024}]}
+        assert not await capacity.cached_reel_choices(db, traffic.url + "?img_index=2")
+        assert not await capacity.cached_reel_choices(db, traffic.url.replace("/reel/", "/p/"))
+        assert not await capacity.cached_reel_choices(db, traffic.url.replace("/reel/", "/stories/"))
+    hit = await request(traffic, 1, cache_only=True, quality="1080p", output_format="mp4")
+    assert hit.status == Status.COMPLETED and hit.user_id == traffic.users[1].id
+    assert hit.telegram_file_id == "telegram-public-file" and hit.file_path is None
+    with pytest.raises(capacity.CachedOutputExpired):
+        await request(traffic, 2, cache_only=True, quality="480p")
+    with pytest.raises(capacity.CachedOutputExpired):
+        await request(traffic, 2, cache_only=True, quality="1080p", output_format=None)
+    async with AsyncSessionLocal() as db:
+        await capacity.invalidate_cached_delivery(db, hit.id)
+    monkeypatch.setattr(download, "check_instagram_access", lambda _: None)
+    with pytest.raises(capacity.CachedOutputExpired):
+        await request(traffic, 3, cache_only=True, quality="1080p", output_format="mp4")
+    async with AsyncSessionLocal() as db:
+        assert not await db.scalar(select(DownloadJob.id).where(
+            DownloadJob.user_id.in_([traffic.users[2].id, traffic.users[3].id])))
+    assert traffic.queued.call_count == queued

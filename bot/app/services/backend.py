@@ -860,6 +860,7 @@ async def create_download_job(
     output_format: str | None = None,
     playlist_index: int | None = None,
     estimated_size_bytes: int | None = None,
+    cache_only: bool = False,
 ) -> dict:
 
     timeout = (
@@ -892,6 +893,7 @@ async def create_download_job(
 
         "estimated_size_bytes":
             estimated_size_bytes,
+        **({"cache_only": True} if cache_only else {}),
     }
 
     async with aiohttp.ClientSession(

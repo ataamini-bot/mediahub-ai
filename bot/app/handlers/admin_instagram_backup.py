@@ -39,12 +39,33 @@ def keyboard(row):
 
 
 async def show(message, row, *, edit=True):
-    await (message.edit_text if edit else message.answer)(t("backup_panel",
+    body = t("backup_panel",
         enabled=t("backup_on" if row["enabled"] else "backup_off"),
         key_status=t("backup_present" if row["token_configured"] else "backup_missing"),
         day_used=row["day_used"], daily=row["daily_limit"],
-        month_used=row["month_used"], monthly=row["monthly_limit"]),
-        reply_markup=keyboard(row), parse_mode=None)
+        month_used=row["month_used"], monthly=row["monthly_limit"])
+    waits = row.get("shared_waits")
+    if waits is None:
+        body += "\n\n" + t("backup_wait_unknown")
+    else:
+        body += "\n\n" + t("backup_waits", direct=waits["direct"], media=waits["media"])
+    if not row["token_configured"]:
+        body += "\n" + t("backup_add_key_hint")
+    await (message.edit_text if edit else message.answer)(body, reply_markup=keyboard(row), parse_mode=None)
+
+
+async def open_instagram_backup(message: Message, state: FSMContext):
+    """Registered before forms, with the same permission gate as the settings button."""
+    if not await _context(message.from_user.id, "settings.manage"):
+        await message.answer(t("backup_denied"), parse_mode=None)
+        return
+    try:
+        row = await config(message.from_user.id)
+    except BackendAPIError:
+        await message.answer(t("backup_read_failed"), parse_mode=None)
+        return
+    await state.clear()
+    await show(message, row, edit=False)
 
 
 @router.callback_query(F.data.startswith("admin:igbackup:"))

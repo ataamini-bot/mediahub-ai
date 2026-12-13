@@ -12615,5 +12615,82 @@
     "maximum": 1000,
     "html": false,
     "scope": "common"
+  },
+  "backup_waits": {
+    "label": "زمان انتظار اینستاگرام در پنل مدیر",
+    "fa": "⏱ مکث فعلی ربات (ثانیه)\nدریافت مستقیم: {direct} • رسانهٔ پشتیبان: {media}\nصفر یعنی مکثی ثبت نشده؛ دسترسی را تضمین نمی‌کند.",
+    "en": "⏱ Current bot pauses (seconds)\nDirect: {direct} • Backup media: {media}\nZero means no recorded pause, not guaranteed access.",
+    "fields": [
+      "direct",
+      "media"
+    ],
+    "maximum": 300,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_wait_unknown": {
+    "label": "عدم دسترسی به زمان مکث",
+    "fa": "زمان مکث ربات در حال حاضر در دسترس نیست.",
+    "en": "The bot’s pause timers are currently unavailable.",
+    "fields": [],
+    "maximum": 300,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_add_key_hint": {
+    "label": "راهنمای راه‌اندازی پشتیبان",
+    "fa": "برای راه‌اندازی، «ثبت یا تغییر کلید API» را بزنید، سقف‌ها را تنظیم کنید و سپس پشتیبان را فعال کنید.",
+    "en": "To set up the backup, choose “Set or replace API key”, set the limits, then enable it.",
+    "fields": [],
+    "maximum": 300,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_read_failed": {
+    "label": "خطای خواندن تنظیمات پشتیبان",
+    "fa": "خواندن وضعیت پشتیبان ممکن نشد. کمی بعد /igbackup را بزنید.",
+    "en": "Could not load backup settings. Try /igbackup later.",
+    "fields": [],
+    "maximum": 300,
+    "html": false,
+    "scope": "common"
+  },
+  "reel_retry_time": {
+    "label": "مکث درخواست ریلز",
+    "fa": "⏱ تلاش مجدد پس از حدود {minutes} دقیقه. ممکن است اینستاگرام محدودیت را تمدید کند.",
+    "en": "⏱ Try again in about {minutes} min. Instagram may extend the restriction.",
+    "fields": [
+      "minutes"
+    ],
+    "maximum": 300,
+    "html": false,
+    "scope": "common"
+  },
+  "reel_cached_menu": {
+    "label": "نسخه‌های موجود ریلز در تلگرام",
+    "fa": "🎬 دریافت مستقیم این ریلز فعلاً محدود است. یکی از نسخه‌های موجود در تلگرام را انتخاب کنید:",
+    "en": "🎬 Direct access to this Reel is temporarily limited. Choose a version available on Telegram:",
+    "fields": [],
+    "maximum": 300,
+    "html": false,
+    "scope": "common"
+  },
+  "reel_cached_compatible": {
+    "label": "دکمهٔ ریلز سازگار",
+    "fa": "MP4 سازگار",
+    "en": "Compatible MP4",
+    "fields": [],
+    "maximum": 40,
+    "html": false,
+    "scope": "common"
+  },
+  "reel_cached_original": {
+    "label": "دکمهٔ ریلز اصلی",
+    "fa": "نسخهٔ اصلی",
+    "en": "Original",
+    "fields": [],
+    "maximum": 40,
+    "html": false,
+    "scope": "common"
   }
 }

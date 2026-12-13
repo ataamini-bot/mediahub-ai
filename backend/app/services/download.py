@@ -2636,6 +2636,7 @@ class DownloadService:
         playlist_index: int | None = None,
         estimated_size_bytes: int | None = None,
         delivery_kind: str = "document",
+        cache_only: bool = False,
     ) -> DownloadJob:
 
         normalized_media_type = str(media_type or "video").strip().lower()
@@ -2701,7 +2702,7 @@ class DownloadService:
 
         job.cache_public = cache_public
         from app.services.download_capacity import prepare_job, publish_job
-        needs_worker = await prepare_job(self.session, job, entitlement)
+        needs_worker = await prepare_job(self.session, job, entitlement, cache_only=cache_only)
         if needs_worker:
             if blocked:
                 raise blocked

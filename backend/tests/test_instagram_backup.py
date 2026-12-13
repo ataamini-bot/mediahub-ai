@@ -216,3 +216,19 @@ def test_settings_cannot_bypass_validation(key, value, sensitive):
     from app.services.instagram_backup_config import validate, PREFIX
     with pytest.raises(ValueError):
         validate(PREFIX+key, value, sensitive, "sources")
+
+
+def test_panel_timers_report_absent_key_and_do_not_confuse_outage_with_zero(monkeypatch):
+    from unittest.mock import MagicMock
+    import redis
+    from app.api.instagram_backup import _shared_waits
+    from app.services import source_capacity
+    store = MagicMock()
+    pipe = store.return_value.__enter__.return_value.pipeline.return_value.__enter__.return_value
+    pipe.ttl.return_value = pipe
+    pipe.execute.return_value = [355, -2]
+    monkeypatch.setattr(source_capacity, "storage", store)
+    assert _shared_waits() == {"direct": 355, "media": 0}
+    assert pipe.ttl.call_count == 2
+    pipe.execute.side_effect = redis.ConnectionError("offline")
+    assert _shared_waits() is None

@@ -57,3 +57,30 @@ def test_source_failure_copy_is_localized_and_editable(language, reason):
         assert bool(any('\u0600' <= c <= '\u06ff' for c in message)) == (language == "fa")
     finally:
         ui_language.reset(token)
+
+
+def test_private_shortcut_reads_real_timers_without_saving_a_key(ui, api):
+    async def exercise():
+        await ui.dispatch(callback="admin:igbackup:token")
+        api.reset_mock()
+        api.return_value.update(shared_waits={"direct": 355, "media": 0})
+        await ui.dispatch(text="/igbackup")
+        api.assert_awaited_once_with("GET", "/admin/instagram-backup?actor_telegram_id=12345")
+        assert "355" in ui.answer.await_args.args[0]
+        assert "admin:igbackup:token" in str(ui.answer.await_args.kwargs["reply_markup"])
+        assert await ui.state.get_state() is None
+        assert not await ui.state.get_data()
+    asyncio.run(exercise())
+
+
+def test_shortcut_denies_non_manager_without_reading_or_clearing_form(ui, api, monkeypatch):
+    context = AsyncMock(return_value=None)
+    monkeypatch.setattr(panel, "_context", context)
+    async def exercise():
+        await ui.state.update_data(previous="draft")
+        await ui.dispatch(text="/igbackup")
+        context.assert_awaited_once_with(12345, "settings.manage")
+        api.assert_not_awaited()
+        assert ui.answer.await_args.args[0] == panel.t("backup_denied")
+        assert await ui.state.get_data() == {"previous": "draft"}
+    asyncio.run(exercise())

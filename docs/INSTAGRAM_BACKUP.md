@@ -14,7 +14,9 @@ do not test vendor access, account credits, signed media links, or latency.
    purchase a plan. The bot's request cap cannot enforce a vendor billing plan.
 2. Obtain an API token in that account. Do not send it to support, paste it into
    terminal logs, or commit it to Git.
-3. Open **Admin → Settings → Instagram backup**. A manager needs `settings.manage`.
+3. In a private chat, send `/igbackup` or open **Admin → Settings → Instagram backup**.
+   Both require `settings.manage`. The command exits the current form after a
+   successful read. It does not enable the provider or contact either service.
 4. Set the API key. The bot deletes the incoming secret message when possible;
    the application stores the key encrypted with `DATA_ENCRYPTION_KEY`, never
    displays it, and does not include it in audit details. Telegram deletion is
@@ -31,6 +33,25 @@ three new source error messages are editable through the existing text editor.
 Only public individual `/reel/` and `/reels/` links are supported by this adapter.
 It does not add Stories, private posts, albums, account cookies, or Instagram
 sessions. Direct downloads and music recognition samples use the same fallback.
+
+## When a Reel is rate limited
+
+- The panel displays the direct and backup-media pauses separately, in seconds.
+  These are shared Redis timers. An unavailable timer is not reported as zero.
+  Zero is not proof of upstream availability. The user-facing estimate rounds
+  the direct retry interval up to minutes; another 429 can extend it.
+- When a single Reel metadata lookup is throttled and public reuse is enabled,
+  the bot can offer previously delivered Telegram documents for the same
+  source identity and bot. The picker covers the standard 144p–4K video
+  qualities (original and compatible MP4). It never lists files still being
+  prepared, Telegram identifiers, local paths or another user's details.
+- A selection belongs to one user and message. Normal membership, plan, size
+  and quota checks apply. The selected reference is checked again inside
+  admission. If it has expired or reuse was disabled, the button cannot
+  enqueue a downloader, wait for a pending job or trigger a provider lookup.
+  This fallback does not retain media or extend the reference lifetime.
+- For a new Reel without a reusable file or configured backup, wait for the
+  pause to expire and retry once. Do not clear the shared pause or loop retries.
 
 ## Request accounting and recovery
 

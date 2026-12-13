@@ -23,6 +23,7 @@ class DownloadCreate(
     telegram_id: int = Field(
         gt=0,
     )
+    cache_only: bool = False
 
     source_url: str = Field(
         min_length=5,

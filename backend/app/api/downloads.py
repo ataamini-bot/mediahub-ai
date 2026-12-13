@@ -139,6 +139,7 @@ async def create_download(
             output_format=data.output_format,
             playlist_index=data.playlist_index,
             estimated_size_bytes=data.estimated_size_bytes,
+            **({"cache_only": True} if data.cache_only else {}),
         )
     except InstagramRateLimited as exc:
         raise HTTPException(status_code=503, detail=exc.detail(),
@@ -224,7 +225,13 @@ async def get_media_info(
         return media_info
 
     except InstagramRateLimited as exc:
-        raise HTTPException(status_code=503, detail=exc.detail(),
+        detail = exc.detail()
+        if isinstance(telegram_id, int) and telegram_id > 0 and playlist_index is None:
+            from app.services.download_capacity import cached_reel_choices
+            choices = await cached_reel_choices(db, url)
+            if choices:
+                detail["cached_reels"] = choices
+        raise HTTPException(status_code=503, detail=detail,
                             headers={"Retry-After": str(exc.retry_after)}) from exc
 
     except SourceBusy as exc:
