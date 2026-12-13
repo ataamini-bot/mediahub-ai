@@ -61,6 +61,7 @@ from app.handlers.broadcasts import router as broadcasts_router
 from app.services.broadcast_sender import run_broadcast_sender
 from app.handlers.credit import router as credit_router
 from app.handlers.coupons import router as coupons_router
+from app.handlers.affiliates import router as affiliates_router
 from app.handlers.coupon_checkout import router as coupon_checkout_router
 from app.services.credit_notices import run_credit_notices
 from app.handlers.conversion import (
@@ -204,6 +205,7 @@ dp.include_router(customers_router)
 dp.include_router(backups_router)
 dp.include_router(broadcasts_router)
 dp.include_router(credit_router)
+dp.include_router(affiliates_router)
 dp.include_router(coupons_router)
 dp.include_router(coupon_checkout_router)
 from app.handlers.media_tools import router as media_tools_router

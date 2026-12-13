@@ -66,6 +66,9 @@ def role_description_fa(
 
 def permission_label_fa(code: str) -> str:
     normalized = str(code or "").strip()
+    if normalized == "affiliates.manage":
+        from app.middleware.interface import ui_language
+        return "Manage affiliate commissions" if ui_language.get() == "en" else "مدیریت همکاری در فروش و تسویه"
     return PERMISSION_LABELS_FA.get(normalized) or normalized
 
 

@@ -1,6 +1,6 @@
 {
   "version": "v1.0.0-rc.1",
-  "schema": "f51a21324354",
+  "schema": "a62b32435465",
   "application_rollback_safe": true,
   "platforms": [
     "linux/amd64"

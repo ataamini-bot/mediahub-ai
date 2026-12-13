@@ -5,6 +5,7 @@ from app.models.admin import (
     AdminRoleAssignment,
     AdminRolePermission,
 )
+from app.models.affiliate import Affiliate, AffiliateSettlement, Commission, Referral
 from app.models.app_setting import ApplicationSetting
 from app.models.source_request import SourceRequest
 from app.models.audit_log import AuditLog
@@ -32,6 +33,7 @@ from app.models.credit import CreditAccount, CreditEntry, CreditNotice
 from app.models.coupon import Coupon, CouponUse, CouponAction
 
 __all__ = [
+    "Affiliate", "AffiliateSettlement", "Commission", "Referral",
     "Coupon", "CouponUse", "CouponAction",
     "AdminAccount",
     "AdminPermission",

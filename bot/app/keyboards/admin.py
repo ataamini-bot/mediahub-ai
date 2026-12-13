@@ -13,10 +13,17 @@ def build_admin_home_keyboard(
     rows: list[list[InlineKeyboardButton]] = []
 
     from app.middleware.interface import ui_language
+    marketing = []
+    if is_superadmin or "affiliates.manage" in permissions:
+        marketing.append(InlineKeyboardButton(
+            text="🤝 Affiliates" if ui_language.get() == "en" else "🤝 همکاری در فروش",
+            callback_data="affiliate:list:1"))
     if is_superadmin or "coupons.manage" in permissions:
-        rows.append([InlineKeyboardButton(
+        marketing.append(InlineKeyboardButton(
             text="🎟 Discount codes" if ui_language.get() == "en" else "🎟 کدهای تخفیف",
-            callback_data="coupon:home:1")])
+            callback_data="coupon:home:1"))
+    if marketing:
+        rows.append(marketing)
     if is_superadmin or "balances.manage" in permissions:
         rows.append([InlineKeyboardButton(
             text="💰 Internal credit" if ui_language.get() == "en" else "💰 اعتبار کاربران",

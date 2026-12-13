@@ -1,4 +1,5 @@
 import os
+import re
 
 import aiohttp
 from aiogram.types import Message
@@ -34,6 +35,13 @@ def _internal_headers() -> dict[str, str]:
     return {
         "X-Internal-API-Key": BOT_BACKEND_API_KEY,
     }
+
+
+def referral_code(message: Message) -> str | None:
+    if message.chat.type != "private":
+        return None
+    match = re.fullmatch(r"/start(?:@\w+)?\s+aff_([A-Za-z0-9_-]{16})", (message.text or "").strip())
+    return match[1] if match else None
 
 
 async def register_telegram_user(
@@ -76,6 +84,10 @@ async def register_telegram_user(
             user.language_code
             or "",
     }
+
+    code = referral_code(message)
+    if code:
+        params["affiliate_code"] = code
 
     async with aiohttp.ClientSession(
         timeout=timeout
