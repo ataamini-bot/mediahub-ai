@@ -1,7 +1,9 @@
+from datetime import date
 from decimal import Decimal
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+import anyio
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,6 +12,8 @@ from app.api.operations import actor
 from app.core.internal_auth import require_internal_api_key
 from app.db.session import get_db
 from app.services.affiliates import AffiliateConflict, AffiliateService
+from app.services.affiliate_report import performance, report_dates
+from app.services.affiliate_export import workbook, MIME
 
 router = APIRouter(prefix="/admin/affiliates", tags=["affiliates"],
                    dependencies=[Depends(require_internal_api_key)])
@@ -90,3 +94,32 @@ async def change(partner_id: int, data: AffiliateChange, db: AsyncSession = Depe
 async def settle(partner_id: int, data: Settlement, db: AsyncSession = Depends(get_db)):
     service = await authorize(db, data.actor_telegram_id)
     return await write(db, service.settle(partner_id, data))
+
+
+@router.get("/{partner_id}/performance")
+async def partner_report(partner_id: int, actor_telegram_id: int = Query(gt=0, lt=2**63),
+                         period: Literal["all", "today", "7d", "30d", "custom"] = "all",
+                         start: date | None = None, end: date | None = None,
+                         output: Literal["json", "xlsx"] = "json", language: Literal["fa", "en"] = "fa",
+                         db: AsyncSession = Depends(get_db)):
+    if not 0 < partner_id < 2**31:
+        raise HTTPException(404, "affiliate_missing")
+    # Read joins, checkouts, payments and commissions from one consistent snapshot.
+    await db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+    service = await authorize(db, actor_telegram_id)
+    try:
+        partner = await service.get(partner_id)
+        first, last = report_dates(period, start, end)
+    except LookupError as exc:
+        raise HTTPException(404, "affiliate_missing") from exc
+    except ValueError as exc:
+        raise HTTPException(422, "invalid_date_range") from exc
+    data = await performance(db, partner, first, last, daily=output == "xlsx")
+    if output == "json":
+        return data
+    # Release the database connection before generating the workbook.
+    await db.rollback()
+    body = await anyio.to_thread.run_sync(workbook, data, language)
+    return Response(content=body, media_type=MIME, headers={
+        "Cache-Control": "no-store",
+        "Content-Disposition": f'attachment; filename="affiliate-{partner_id}-{last}.xlsx"'})

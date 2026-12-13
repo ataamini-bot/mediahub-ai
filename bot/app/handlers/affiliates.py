@@ -1,17 +1,22 @@
 """Private, permission-checked affiliate management."""
 import html
 import re
+from datetime import date
 from decimal import Decimal
+from urllib.parse import urlencode
 
+import aiohttp
 from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import BufferedInputFile, CallbackQuery, Message
 
-from app.handlers.customers import SupportFormInput, tr
+from app.handlers.customers import SupportFormInput, own_private_chat, tr
 from app.handlers.operations import keyboard
-from app.services.backend import BackendAPIError, _payment_request, get_admin_context
+from app.middleware.interface import ui_language
+from app.services.backend import BACKEND_URL, BackendAPIError, _internal_headers, _payment_request, get_admin_context
 
 router = Router(name="affiliates")
 router.message.filter(F.chat.type == "private")
@@ -27,6 +32,7 @@ class Form(StatesGroup):
     mode = State()
     limit = State()
     review = State()
+    report_dates = State()
 
 
 def digits(text):
@@ -92,7 +98,7 @@ async def detail(message, bot, item):
     link = f"https://t.me/{me.username}?start=aff_{item['code']}"
     lines = [summary(item), "", tr("لینک اختصاصی برای معرفی کاربران جدید:", "Invite link for new users:"),
              f"<code>{link}</code>", "", tr("کاربران معرفی‌شده", "Referred users") + f": {item['referrals']}"]
-    rows = []
+    rows = [[(tr("📊 گزارش عملکرد", "📊 Performance report"), f"affiliate:report:{partner}:all")]]
     if not item["totals"]:
         lines.append(tr("هنوز پورسانتی ثبت نشده است.", "No commissions yet."))
     for currency, totals in item["totals"].items():
@@ -263,6 +269,126 @@ async def commit(data, actor):
     saved = await _payment_request("PUT" if partner else "POST", f"{ROOT}/{partner}" if partner else ROOT,
                                     payload={"actor_telegram_id": actor, **payload})
     return saved["id"]
+
+
+def report_text(data):
+    t = data["totals"]
+    period = (data["start"] or tr("از ابتدا", "All time")) + " → " + data["end"]
+    conversion = t["conversion_pct"]
+    ratio = "—" if conversion is None else number(conversion) + "%"
+    lines = [
+        "📊 <b>" + tr("عملکرد ", "Performance · ") + html.escape(data["name"]) + "</b>",
+        f"{period} · " + tr("به وقت تهران", "Tehran time"),
+        "",
+        tr("👥 عضویت جدید", "👥 New registrations") + f": <b>{t['joins']:,}</b>",
+        tr("از این تعداد خریدار شدند", "Converted by period end") + f": {t['converted']:,} ({ratio})",
+        tr("کل خریداران یکتا در بازه", "Unique buyers in period") + f": {t['buyers']:,}",
+        "",
+        tr("✅ خرید موفق", "✅ Approved purchases") + f": <b>{t['approved']:,}</b>",
+        tr("اولین خرید", "First purchases") + f": {t['first']:,}  ·  "
+            + tr("خرید مجدد", "Repeat purchases") + f": {t['repeat']:,}",
+        tr("تمدید اشتراک", "Renewals") + f": {t['renewals']:,}  ·  "
+            + tr("ارتقای پلن", "Upgrades") + f": {t['upgrades']:,}",
+        tr("با پورسانت", "Commissioned") + f": {t['commissioned']:,}  ·  "
+            + tr("بدون پورسانت", "No commission") + f": {t['uncommissioned']:,}",
+        "",
+        tr("❌ پرداخت ناموفق (ردشده)", "❌ Failed payments (rejected)") + f": {t['rejected']:,}",
+        tr("⏳ در انتظار تأیید", "⏳ Pending review") + f": {t['pending']:,}",
+        tr("سفارش لغوشده", "Cancelled orders") + f": {t['cancelled']:,}  ·  "
+            + tr("سفارش باز", "Open orders") + f": {t['open_orders']:,}",
+    ]
+    for currency in ("irt", "usdt"):
+        lines.extend(["", f"<b>{unit(currency.upper())}</b> · "
+            + tr("کل فروش", "Total sales") + f": <b>{number(t['sales_'+currency])}</b>",
+            tr("از این مبلغ: تمدید", "Of which: renewals") + ": " + number(t["renewal_"+currency])
+            + "  ·  " + tr("با اعتبار", "Credit") + ": " + number(t["credit_"+currency]),
+            tr("پورسانت", "Commission") + ": " + number(t["commission_"+currency])
+            + "  ·  " + tr("فروش پس از کسر پورسانت", "Sales less commission") + ": " + number(t["after_"+currency])])
+    lines += ["", tr("فروش شامل همهٔ خریدهای موفق است، حتی پس از پایان سقف پورسانت.",
+                     "Sales include all approvals, even beyond the commission cap.")]
+    return "\n".join(lines)
+
+
+def report_buttons(partner, period):
+    prefix = f"affiliate:report:{partner}:"
+    return keyboard([
+        [(tr("امروز", "Today"), prefix+"today"), (tr("۷ روز", "7 days"), prefix+"7d"),
+         (tr("۳۰ روز", "30 days"), prefix+"30d")],
+        [(tr("کل دوره", "All time"), prefix+"all"), (tr("📅 بازهٔ دلخواه", "📅 Custom range"), prefix+"custom")],
+        [(tr("📥 اکسل همین بازه", "📥 Excel for this period"), f"affiliate:xlsx:{partner}:{period}")],
+        [(tr("🔙 بازگشت به بلاگر", "🔙 Back to affiliate"), f"affiliate:view:{partner}")],
+    ])
+
+
+async def show_report(message, actor, partner, selection, *, export=False):
+    if not own_private_chat(message, actor):
+        return
+    params = {"actor_telegram_id": str(actor), "period": selection}
+    if ":" in selection:
+        start, end = selection.split(":")
+        params.update(period="custom", start=start, end=end)
+    path = f"{ROOT}/{partner}/performance"
+    try:
+        if not export:
+            data = await _payment_request("GET", path + "?" + urlencode(params))
+            if data['start']:
+                selection = f"{data['start']}:{data['end']}"
+            return await message.answer(report_text(data), parse_mode="HTML",
+                                        reply_markup=report_buttons(partner, selection))
+        params.update(output="xlsx", language="en" if ui_language.get() == "en" else "fa")
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as session:
+            async with session.get(BACKEND_URL + path, params=params, headers=_internal_headers(),
+                                   allow_redirects=False) as response:
+                if response.status != 200:
+                    raise BackendAPIError(status_code=response.status, detail="report_error")
+                content = await response.read()
+        name = f"affiliate-{partner}-{selection.replace(':', '_')}.xlsx"
+        await message.answer_document(BufferedInputFile(content, filename=name),
+            caption=tr("گزارش عملکرد بلاگر؛ خلاصه و آمار روزانه", "Affiliate performance: summary and daily results"))
+    except (BackendAPIError, aiohttp.ClientError, TimeoutError, TelegramAPIError) as exc:
+        error = tr("گزارش آماده نشد. دوباره تلاش کنید.", "Could not load the report. Try again.")
+        if isinstance(exc, BackendAPIError) and exc.status_code == 422:
+            error = tr("تاریخ‌ها معتبر نیستند. تاریخ پایان نباید بعد از امروز باشد.",
+                       "Invalid dates. The end cannot be in the future.")
+        await message.answer(error, reply_markup=keyboard([
+            [(tr("📅 انتخاب بازه", "📅 Select dates"), f"affiliate:report:{partner}:custom")],
+            [(tr("بازگشت به بلاگر", "Back to affiliate"), f"affiliate:view:{partner}")]]))
+
+
+@router.callback_query(F.data.regexp(
+    r"^affiliate:(?:report|xlsx):[1-9][0-9]{0,9}:(?:today|7d|30d|all|custom|[0-9-]{10}:[0-9-]{10})$"))
+async def report_action(callback: CallbackQuery, state: FSMContext):
+    if not await allowed(callback):
+        return
+    await callback.answer()
+    await state.clear()
+    _, kind, partner, selection = callback.data.split(":", 3)
+    if selection == "custom":
+        await state.set_state(Form.report_dates)
+        await state.set_data({"partner": int(partner)})
+        return await callback.message.answer(
+            tr("تاریخ شروع و پایان را به میلادی و با فاصله بفرستید. هر دو روز به وقت تهران حساب می‌شوند.",
+               "Enter the start and end dates (Gregorian), separated by a space. Both days use Tehran time.")
+            + "\n<code>2026-01-01 2026-01-31</code>", parse_mode="HTML",
+            reply_markup=keyboard([[(tr("انصراف", "Cancel"), f"affiliate:view:{partner}")]]))
+    await show_report(callback.message, callback.from_user.id, int(partner), selection, export=kind == "xlsx")
+
+
+@router.message(Form.report_dates, SupportFormInput())
+async def date_input(message: Message, state: FSMContext):
+    if not await allowed(message):
+        return
+    try:
+        start, end = digits(message.text).replace("/", "-").split()
+        if not date(1970, 1, 1) <= date.fromisoformat(start) <= date.fromisoformat(end):
+            raise ValueError
+        selection = f"{date.fromisoformat(start)}:{date.fromisoformat(end)}"
+    except ValueError:
+        return await message.answer(tr("دو تاریخ میلادی معتبر به ترتیب بفرستید.",
+                                       "Send two valid Gregorian dates in order.") + "\n2026-01-01 2026-01-31")
+    data = await state.get_data()
+    await state.clear()
+    await show_report(message, message.from_user.id, data["partner"], selection)
 
 
 @router.callback_query(F.data.startswith("affiliate:"))
