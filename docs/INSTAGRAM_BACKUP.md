@@ -8,25 +8,29 @@ do not test vendor access, account credits, signed media links, or latency.
 
 ## Configure in the bot
 
-1. Create your own account at [Bright Data](https://brightdata.com/products/web-scraper/instagram/reels).
-   Check its current free allowance and Instagram Reels scraper availability.
-   For no-cost use, do not add a paid balance, enable automatic recharge, or
-   purchase a plan. The bot's request cap cannot enforce a vendor billing plan.
-2. Obtain an API token in that account. Do not send it to support, paste it into
-   terminal logs, or commit it to Git.
-3. In a private chat, send `/igbackup` or open **Admin → Settings → Instagram backup**.
-   Both require `settings.manage`. The command exits the current form after a
-   successful read. It does not enable the provider or contact either service.
-4. Set the API key. The bot deletes the incoming secret message when possible;
-   the application stores the key encrypted with `DATA_ENCRYPTION_KEY`, never
-   displays it, and does not include it in audit details. Telegram deletion is
-   best effort, so this is not a guarantee of erasure from Telegram clients.
-5. Start with a low daily cap (for example 5) and monthly cap (for example 30),
-   then explicitly enable the backup. Defaults are 30/day and 500/month; maximums
-   are 500/day and 5,000/month. Limits and counters use **UTC**.
-6. Submit one public Reel while direct access is limited. Check the displayed
-   quality, receive the entire file, and check its playback before increasing
-   caps. The status panel shows request usage, not remaining vendor credit.
+1. Use only independently authorized accounts with access to the
+   [Bright Data public Reels scraper](https://brightdata.com/products/web-scraper/instagram/reels).
+   Check the provider's terms for your use case. Multiple keys on one account
+   share its allowance and must not be used as independent sources.
+2. Use a key that can start Reels jobs and read free credits (`billing.read`).
+   A billing-only key is not enough. Never paste secrets into support, shell
+   history, logs or Git. Read-access errors cause that account to be skipped.
+3. In the bot's private chat, send `/igbackup` or open **Admin → Settings →
+   Instagram backup**. Both require `settings.manage`. Viewing settings never
+   makes a vendor call. The original key remains account 1 after the upgrade.
+4. Save the first key. Under **Manage accounts**, add up to five accounts
+   total. Select an account to move it to first place, replace its key, or
+   confirm its removal. New slots start at the end of the list. Saving a key
+   does not switch on a disabled backup. When enabled, changes take effect
+   immediately. Removing the last account switches it off. Keys are encrypted
+   with `DATA_ENCRYPTION_KEY`, never displayed or stored in audit records or
+   conversational state. Telegram deletion of the key message is best effort.
+5. Press **Check account credits** to query free balances. This is a read-only
+   check, not a scraper test. Verify available credit, then set low test caps
+   (e.g. 5/day and 30/month) and explicitly enable. UTC caps across **all**
+   accounts default to 30/day and 500/month (max 500/day, 5,000/month).
+6. Submit a public Reel once while direct access is limited. Check the displayed
+   quality, receive the entire file and verify playback before increasing caps.
 
 The Persian panel is **مدیریت → تنظیمات → پشتیبان اینستاگرام**. Panel copy and the
 three new source error messages are editable through the existing text editor.
@@ -61,6 +65,36 @@ sessions. Direct downloads and music recognition samples use the same fallback.
   This fallback does not retain media or extend the reference lifetime.
 - For a new Reel without a reusable file or configured backup, wait for the
   pause to expire and retry once. Do not clear the shared pause or loop retries.
+
+## Account selection and balance checks
+
+- **مدیریت حساب‌ها** changes account order; **بررسی اعتبار حساب‌ها** queries
+  [free tier balances](https://docs.brightdata.com/api-reference/account-management-api/Get_free_tier_credits).
+  The bot reports the provider's remaining credits separately from the
+  conservative allowance excluding five reserved credits. Both are credit
+  counts, not guaranteed downloads. The local daily/monthly caps still apply.
+- Before a fresh trigger, read the free tier for each account in priority
+  order until one qualifies. Only denials are cached: five minutes for low
+  credit, 30 seconds for an unavailable check. The next UTC month bypasses
+  these pauses. The manual balance button always performs a fresh read. A disabled free tier, bad key, unreadable balance,
+  or insufficient credit excludes that account. The same key cannot be added
+  twice. The API does not identify accounts sharing a balance. Only register
+  one key per independent account. No automatic account creation or recharge.
+- A per-key monthly ceiling decreases with each new reservation, even when
+  upstream billing lags. This conservative limit resets at the UTC month
+  boundary. A previously skipped account becomes eligible automatically when
+  the fresh balance and local budget permit it. The provider reports rounded
+  credits. External usage, account changes, concurrent consumption elsewhere,
+  or a different provider billing unit can still incur charges:
+  [billing behavior](https://docs.brightdata.com/general/account/billing-and-pricing/free-tier).
+  Do not rely on an empty prepaid wallet as a spending cap.
+- On actual backup use, low (100 or fewer) or unusable credit reports are
+  queued briefly for the Monitoring topic. Alerts are best effort and identical
+  reports are suppressed for six hours. No keys or links are included.
+- Polls stay with the original key, even after reordering accounts. Removing
+  or replacing a key while a request is pending can make it unavailable.
+  The bot does not retry POSTs on another account. Returning to an older
+  application removes the credit checks: switch off backup before rollback.
 
 ## Request accounting and recovery
 

@@ -84,3 +84,67 @@ def test_shortcut_denies_non_manager_without_reading_or_clearing_form(ui, api, m
         assert ui.answer.await_args.args[0] == panel.t("backup_denied")
         assert await ui.state.get_data() == {"previous": "draft"}
     asyncio.run(exercise())
+
+
+def test_old_form_cannot_replace_secret_after_another_admin_changes_it(ui, api):
+    api.return_value.update(slots=[1], max_slots=5, token_configured=True)
+
+    async def exercise():
+        await ui.dispatch(callback="admin:igbackup:set:2:1")
+        api.return_value["version"] = 2
+        await ui.dispatch(text="stale-secret")
+        Message.delete.assert_awaited_once()
+        assert all(call.args[0] == "GET" for call in api.await_args_list)
+        assert not await ui.state.get_data()
+        assert "stale-secret" not in str(ui.answer.await_args_list)
+        await ui.dispatch(callback="admin:igbackup:drop:1:1")
+        await ui.dispatch(callback="admin:igbackup:toggle:1")
+        assert all(call.args[0] == "GET" for call in api.await_args_list)
+    asyncio.run(exercise())
+
+
+def test_add_promote_and_remove_with_confirmation(ui, api):
+    api.return_value.update(slots=[1], max_slots=5, token_configured=True, enabled=True)
+
+    async def exercise():
+        await ui.dispatch(callback="admin:igbackup:accounts")
+        assert "admin:igbackup:set:2:1" in str(ui.answer.await_args.kwargs["reply_markup"])
+        await ui.dispatch(callback="admin:igbackup:set:2:1")
+        await ui.dispatch(text="new-account-key")
+        payload = api.await_args.kwargs["payload"]
+        assert payload["slot"] == 2 and payload["token"] == "new-account-key"
+        assert "new-account-key" not in str(ui.answer.await_args_list)
+        assert not await ui.state.get_data()
+        api.return_value.update(slots=[1, 2], version=2)
+        await ui.dispatch(callback="admin:igbackup:first:2:2")
+        assert api.await_args.kwargs["payload"]["promote"]
+        await ui.dispatch(callback="admin:igbackup:delete:2:2")
+        assert api.await_args.args[0] == "GET"
+        await ui.dispatch(callback="admin:igbackup:drop:2:2")
+        assert api.await_args.kwargs["payload"]["token"] == ""
+        assert api.await_args.kwargs["payload"]["enabled"]
+        api.return_value.update(slots=[1], version=3)
+        await ui.dispatch(callback="admin:igbackup:drop:1:3")
+        assert api.await_args.kwargs["payload"]["enabled"] is False
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("language", ["en", "fa"])
+def test_balance_is_an_explicit_read_only_action(ui, api, language):
+    config = dict(api.return_value, slots=[2, 1], max_slots=5, token_configured=True)
+    report = {"version": 1, "reserve": 5, "accounts": [
+        {"slot": 2, "status": "permission"},
+        {"slot": 1, "status": "ok", "included": 5000, "left": 989, "usable": 984}]}
+    api.side_effect = [config, report]
+
+    async def exercise():
+        await ui.dispatch(callback="admin:igbackup:balance")
+        assert api.await_args.args == ("GET", "/admin/instagram-backup/credits?actor_telegram_id=12345")
+        shown = ui.answer.await_args.args[0]
+        assert "billing.read" in shown and "989" in shown and "984" in shown
+        assert ui.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data.endswith("detail:2:1")
+    token = ui_language.set(language)
+    try:
+        asyncio.run(exercise())
+    finally:
+        ui_language.reset(token)

@@ -1,4 +1,4 @@
-"""Private admin controls. No provider calls; secrets never enter FSM data."""
+"""Private account controls. Only an explicit balance check contacts the provider."""
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -27,15 +27,63 @@ async def save(actor, current, **changes):
     return await _payment_request("PUT", "/admin/instagram-backup", payload=payload)
 
 
+def button(label, action, **data):
+    return InlineKeyboardButton(text=t(label, **data), callback_data="admin:igbackup:"+action)
+
+
 def keyboard(row):
-    buttons = [("backup_disable" if row["enabled"] else "backup_enable", "toggle"),
-               ("backup_key", "token"), ("backup_daily", "daily_limit"),
-               ("backup_monthly", "monthly_limit"), ("backup_remove", "remove"),
-               ("backup_refresh", "open")]
-    rows = [[InlineKeyboardButton(text=t(label), callback_data="admin:igbackup:"+action)]
-            for label, action in buttons]
-    rows.append([InlineKeyboardButton(text=t("backup_back"), callback_data="admin:settings")])
+    rows = [[button("backup_disable" if row["enabled"] else "backup_enable", f"toggle:{row['version']}")]]
+    if not row["token_configured"]:
+        rows.append([button("backup_key", "token")])
+    else:
+        rows.extend([[button("backup_accounts", "accounts")],
+                     [button("backup_check", "balance")]])
+    rows.extend([[button("backup_daily", "daily_limit"), button("backup_monthly", "monthly_limit")],
+                 [button("backup_refresh", "open")],
+                 [InlineKeyboardButton(text=t("backup_back"), callback_data="admin:settings")]])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def accounts(message, row, report=None):
+    slots = row["slots"]
+    version = row["version"]
+    lines = [t("backup_pool", count=len(slots), maximum=row["max_slots"])]
+    if report:
+        if report["version"] != version:
+            raise ValueError()
+        lines.append(t("backup_reserve", reserve=report["reserve"]))
+        for item in report["accounts"]:
+            if item["status"] == "ok":
+                line = t("backup_credit", slot=item["slot"], left=item["left"],
+                         included=item["included"], usable=item["usable"])
+            else:
+                line = t("backup_credit_" + item["status"], slot=item["slot"])
+            lines.append(line)
+    buttons = [[button("backup_account", f"detail:{slot}:{version}", rank=i, slot=slot)]
+               for i, slot in enumerate(slots, 1)]
+    if len(slots) < row["max_slots"]:
+        slot = next(n for n in range(1, row["max_slots"] + 1) if n not in slots)
+        buttons.append([button("backup_add", f"set:{slot}:{version}")])
+    if slots:
+        buttons.append([button("backup_check", "balance")])
+    buttons.append([button("backup_main", "open")])
+    await message.answer("\n\n".join(lines), parse_mode=None,
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+
+
+async def account_menu(message, row, slot, remove=False):
+    key = f"{slot}:{row['version']}"
+    if remove:
+        prompt = t("backup_confirm_delete", slot=slot)
+        rows = [[button("backup_delete", "drop:"+key)]]
+    else:
+        prompt = t("backup_detail", slot=slot, rank=row["slots"].index(slot)+1)
+        rows = [[button("backup_key", "set:"+key)]]
+        if slot != row["slots"][0]:
+            rows.append([button("backup_first", "first:"+key)])
+        rows.append([button("backup_delete", "delete:"+key)])
+    rows.append([button("backup_accounts", "accounts")])
+    await message.answer(prompt, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode=None)
 
 
 async def show(message, row, *, edit=True):
@@ -76,32 +124,60 @@ async def action(callback: CallbackQuery, state: FSMContext):
         await callback.answer(t("backup_denied"), show_alert=True)
         return
     await state.clear()
-    operation = callback.data.rsplit(":", 1)[-1]
+    operation, *params = callback.data.removeprefix("admin:igbackup:").split(":")
     await callback.answer()
     try:
-        row = await config(callback.from_user.id)
+        actor = callback.from_user.id
+        row = await config(actor)
+        slot = 1
+        if operation in {"detail", "set", "delete", "drop", "first"}:
+            slot, version = map(int, params)
+            if (version != row["version"] or not 1 <= slot <= row["max_slots"]
+                    or (operation != "set" and slot not in row["slots"])):
+                raise ValueError()
+        elif operation == "toggle":
+            if params != [str(row["version"])]:
+                raise ValueError()
+        elif params:
+            raise ValueError()
+        if operation in {"detail", "delete"}:
+            return await account_menu(callback.message, row, slot, remove=operation == "delete")
+        if operation in {"accounts", "balance", "remove"}:
+            report = None
+            if operation == "balance":
+                report = await _payment_request(
+                    "GET", f"/admin/instagram-backup/credits?actor_telegram_id={actor}")
+            return await accounts(callback.message, row, report)
+        if operation == "first":
+            saved = await save(actor, row, slot=slot, promote=True)
+            return await accounts(callback.message, saved)
+        if operation == "set":
+            operation = "token"
+        elif operation == "token" and row["token_configured"]:
+            return await accounts(callback.message, row)  # Legacy button, no blind replacement.
         if operation in {"token", "daily_limit", "monthly_limit"}:
             await state.set_state(Edit.value)
-            await state.update_data(backup_field=operation)
-            await callback.message.answer(t("backup_prompt_" + operation), parse_mode=None,
+            await state.update_data(backup_field=operation, backup_slot=slot, backup_version=row["version"])
+            await callback.message.answer(t("backup_prompt_" + operation, slot=slot), parse_mode=None,
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                    InlineKeyboardButton(text=t("cancel"), callback_data="admin:igbackup:open")]]))
+                    button("cancel", "open")]]))
             return
         if operation == "toggle":
-            row = await save(callback.from_user.id, row, enabled=not row["enabled"])
-        elif operation == "remove":
-            row = await save(callback.from_user.id, row, enabled=False, token="")
+            row = await save(actor, row, enabled=not row["enabled"])
+        elif operation == "drop":
+            row = await save(actor, row, enabled=row["enabled"] and len(row["slots"]) > 1,
+                             token="", slot=slot)
         elif operation != "open":
             return
-        # A fresh message also works for refreshes with identical text.
         await show(callback.message, row, edit=False)
-    except BackendAPIError:
-        await callback.message.answer(t("backup_error"))
+    except (ValueError, BackendAPIError):
+        await callback.message.answer(t("backup_error"), parse_mode=None)
 
 
 @router.message(Edit.value)
 async def value(message: Message, state: FSMContext):
-    field = (await state.get_data()).get("backup_field")
+    data = await state.get_data()
+    field = data.get("backup_field")
     if field == "token":
         try:
             await message.delete()
@@ -114,7 +190,7 @@ async def value(message: Message, state: FSMContext):
     try:
         raw = (message.text or "").strip()
         if field == "token":
-            if not raw or len(raw) > 512 or any(c.isspace() or ord(c) < 32 for c in raw):
+            if not raw or len(raw) > 512 or any(not 33 <= ord(c) <= 126 for c in raw):
                 raise ValueError()
             new = raw
         elif field in {"daily_limit", "monthly_limit"}:
@@ -124,7 +200,10 @@ async def value(message: Message, state: FSMContext):
         else:
             raise ValueError()
         row = await config(message.from_user.id)
-        row = await save(message.from_user.id, row, **{field: new})
+        if data.get("backup_version") != row["version"]:
+            await state.clear()
+            raise ValueError()
+        row = await save(message.from_user.id, row, slot=data["backup_slot"], **{field: new})
         await state.clear()
         await show(message, row, edit=False)
     except (ValueError, BackendAPIError):

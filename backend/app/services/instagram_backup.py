@@ -14,6 +14,7 @@ from app.db.worker_session import WorkerSessionLocal
 from app.models.source_request import SourceRequest
 from app.services.instagram_access import InstagramRateLimited
 from app.services.instagram_backup_config import worker_config
+from app.services import instagram_credits as credits
 
 API = "https://api.brightdata.com/datasets/v3"
 DATASET = "gd_lyclm20il4r5helnj"
@@ -47,7 +48,7 @@ def configured(url):
     try:
         with WorkerSessionLocal() as db:
             config = worker_config(db)
-        return bool(config["enabled"] and config["token"])
+        return bool(config["enabled"] and config["accounts"])
     except Exception:
         return False  # Missing schema, key or database never enables spending.
 
@@ -67,34 +68,90 @@ def media_access(seconds=None):
         raise BackupError() from None
 
 
-def reserve(url):
-    """The global transaction lock makes budgets/deduplication process-safe."""
+def _source_key(url, token=None):
+    # Recognize the old single-account hash while its snapshot may be active.
+    scope = token if token is not None else "brightdata-pool-v1"
+    return hashlib.sha256((settings.telegram_bot_token + "|" + scope + "|" + url).encode()).hexdigest()
+
+
+def _inspect(db, url, config, now):
+    if not config["enabled"] or not config["accounts"]:
+        raise BackupError()
+    tokens = config["accounts"].values()
+    legacy = {_source_key(url, t): t for t in tokens}
+    previous = db.scalar(select(SourceRequest).where(
+        SourceRequest.provider == "brightdata",
+        SourceRequest.source_key.in_([_source_key(url), *legacy]),
+        SourceRequest.created_at >= now - timedelta(hours=1)
+    ).order_by(SourceRequest.id.desc()).limit(1))
+    if previous is not None:
+        if previous.status not in {"starting", "pending", "ready"}:
+            raise BackupError()
+        if (previous.status != "ready" or not previous.first_result_at
+                or (now - previous.first_result_at).total_seconds() < snapshot_ttl()):
+            token = legacy.get(previous.source_key) if not previous.account_ref else next(
+                (k for k in tokens if credits.account_ref(k) == previous.account_ref), None)
+            if not token:
+                raise BackupError()  # Key revoked. Never re-trigger or poll with another account.
+            return previous.id, previous.snapshot_id, token, False
+    day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    for start, limit in ((day, config["daily_limit"]), (day.replace(day=1), config["monthly_limit"])):
+        used = db.scalar(select(func.count()).select_from(SourceRequest).where(
+            SourceRequest.provider == "brightdata", SourceRequest.created_at >= start))
+        if used >= limit:
+            raise BackupError("limit")
+    return None
+
+
+def _commit_choice(url, before, token, balance):
+    # Serialize only database work. The vendor may be slow or unreachable.
     with WorkerSessionLocal() as db, db.begin():
         db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": LOCK})
-        config = worker_config(db)
-        if not config["enabled"] or not config["token"]:
+        current = worker_config(db)
+        if current != before:
             raise BackupError()
         now = db.scalar(select(func.clock_timestamp()))
-        key = hashlib.sha256((settings.telegram_bot_token + "|" + config["token"] + "|" + url).encode()).hexdigest()
-        previous = db.scalar(select(SourceRequest).where(SourceRequest.source_key == key,
-            SourceRequest.created_at >= now - timedelta(hours=1)).order_by(SourceRequest.id.desc()).limit(1))
-        if previous is not None:
-            if previous.status in {"starting", "pending"}:
-                return previous.id, previous.snapshot_id, config["token"], False
-            if previous.status != "ready":
-                raise BackupError()  # Ambiguous/failed calls are not automatically billed again.
-            if previous.first_result_at and (now - previous.first_result_at).total_seconds() < snapshot_ttl():
-                return previous.id, previous.snapshot_id, config["token"], False
-        day = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        for start, limit in ((day, config["daily_limit"]), (day.replace(day=1), config["monthly_limit"])):
-            used = db.scalar(select(func.count()).select_from(SourceRequest).where(
-                SourceRequest.provider == "brightdata", SourceRequest.created_at >= start))
-            if used >= limit:
-                raise BackupError("limit")
-        row = SourceRequest(provider="brightdata", source_key=key, status="starting", created_at=now)
+        existing = _inspect(db, url, current, now)
+        if existing:
+            return existing, None
+        ref = credits.account_ref(token)
+        month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        # Conservatively count all attempts, including uncertain requests. The
+        # next month starts with a fresh provider read and a new local ceiling.
+        cap = dict(db.execute(credits.ceilings(month)).all()).get(ref)
+        left = balance.available(cap)
+        if left is None or left <= credits.RESERVE:
+            return None, left
+        row = SourceRequest(provider="brightdata", source_key=_source_key(url), status="starting",
+                            created_at=now, account_ref=ref, credits_after=left - 1)
         db.add(row)
         db.flush()
-        return row.id, None, config["token"], True
+        return (row.id, None, token, True), left - 1
+
+
+def reserve(url):
+    """Select a funded account before (and never after) a new trigger."""
+    with WorkerSessionLocal() as db:
+        config = worker_config(db)
+        existing = _inspect(db, url, config, db.scalar(select(func.clock_timestamp())))
+        if existing:
+            return existing
+    missing = False
+    for slot, token in config["accounts"].items():
+        balance = credits.preflight(token)
+        if balance.left is None:
+            missing = True
+            credits.warn(slot, balance.status)
+            continue
+        if balance.left <= credits.RESERVE:
+            credits.warn(slot, "stop")
+            continue
+        result, remaining = _commit_choice(url, config, token, balance)
+        if remaining is not None and remaining <= credits.LOW:
+            credits.warn(slot, "stop" if remaining <= credits.RESERVE else "low")
+        if result is not None:
+            return result
+    raise BackupError("unavailable" if missing else "limit")
 
 
 def snapshot_ttl():

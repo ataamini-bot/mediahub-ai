@@ -12,6 +12,9 @@ class SourceRequest(Base, TimestampMixin):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     provider: Mapped[str] = mapped_column(String(32), nullable=False)
     source_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Opaque binding to the original credential, never an API key.
+    account_ref: Mapped[str | None] = mapped_column(String(64))
+    credits_after: Mapped[int | None] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="starting")
     snapshot_id: Mapped[str | None] = mapped_column(String(100))
     first_result_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

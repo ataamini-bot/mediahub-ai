@@ -266,6 +266,8 @@ async def update_application_setting(
         if context.user_id is None:
             raise AdminAccessDenied("Administrator user is not registered")
 
+        if key.strip().lower().startswith("sources."):
+            raise SettingValidationError("Use the dedicated source settings endpoint")
         if key.startswith("notifications.") and not context.is_superadmin:
             raise AdminAccessDenied("Only a superadmin can change notification destinations")
         if key.startswith("monitor."):

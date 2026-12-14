@@ -22,6 +22,9 @@ URL = "https://www.instagram.com/reel/BudgetTest/"
 @pytest.fixture
 def ledger(monkeypatch):
     assert settings.app_env == "test"
+    monkeypatch.setattr(backup.credits, "preflight", lambda _: backup.credits.Balance("ok", 5000, 5000))
+    monkeypatch.setattr(backup.credits, "read_balance", lambda _: backup.credits.Balance("ok", 5000, 5000))
+    monkeypatch.setattr(backup.credits, "warn", lambda *_: None)
     monkeypatch.setattr(settings, "data_encryption_key", Fernet.generate_key().decode())
     monkeypatch.setattr("app.services.instagram_metadata._ttl", lambda: 120)
     def clear(db):
@@ -162,3 +165,118 @@ def test_key_rotation_and_disabling_are_encrypted_atomic_settings(ledger):
             await db.rollback()
         await engine.dispose()
     asyncio.run(exercise())
+
+
+def add_second():
+    with WorkerSessionLocal() as db, db.begin():
+        db.add(ApplicationSetting(key=config.KEYS[2], category="sources", is_sensitive=True,
+            encrypted_value=ApplicationSettingsService.encrypt_value("second-test-key")))
+
+
+def test_one_spendable_credit_under_concurrency_and_lagging_balance(ledger, monkeypatch):
+    add_second()
+    warnings = []
+    # Each account has exactly one usable credit. Provider counts never change.
+    monkeypatch.setattr(backup.credits, "preflight", lambda _: backup.credits.Balance("ok", 6, 5000))
+    monkeypatch.setattr(backup.credits, "warn", lambda *args: warnings.append(args))
+    def attempt(number):
+        try:
+            return backup.reserve(URL+str(number))[2]
+        except backup.BackupError as exc:
+            return exc.code
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(attempt, range(8)))
+    assert results.count("test-private-key") == results.count("second-test-key") == 1
+    assert results.count("instagram_backup_limit") == 6
+    assert (1, "stop") in warnings and (2, "stop") in warnings
+    with WorkerSessionLocal() as db, db.begin():
+        rows = db.scalars(select(SourceRequest)).all()
+        assert len(rows) == 2 and len({r.account_ref for r in rows}) == 2
+        assert all(r.credits_after == 5 for r in rows)
+        for row in rows:
+            row.created_at = datetime.now(timezone.utc).replace(
+                day=1, hour=0, minute=0, second=0, microsecond=0)-timedelta(days=1)
+    assert backup.reserve(URL+"renewed")[2] == "test-private-key"
+
+
+def test_skip_exhausted_pin_pending_to_original_and_do_not_repeat_on_revocation(ledger, monkeypatch):
+    add_second()
+    def probe(token):
+        left = 5 if token == "test-private-key" else 350
+        return backup.credits.Balance("ok", left, 5000)
+    monkeypatch.setattr(backup.credits, "preflight", probe)
+    row_id, _, token, fresh = backup.reserve(URL)
+    assert fresh and token == "second-test-key"
+    backup.record(row_id, snapshot_id="sd_account2", status="pending")
+    monkeypatch.setattr(backup.credits, "preflight", lambda _: pytest.fail("No new trigger"))
+    assert backup.reserve(URL) == (row_id, "sd_account2", "second-test-key", False)
+    with WorkerSessionLocal() as db, db.begin():
+        db.execute(delete(ApplicationSetting).where(ApplicationSetting.key == config.KEYS[2]))
+    with pytest.raises(backup.BackupError):
+        backup.reserve(URL)
+    with WorkerSessionLocal() as db:
+        assert db.scalar(select(func.count()).select_from(SourceRequest)) == 1
+
+
+def test_unreadable_or_disabled_accounts_never_trigger_and_key_change_cancels_preflight(ledger, monkeypatch):
+    add_second()
+    monkeypatch.setattr(backup.credits, "preflight", lambda _: backup.credits.Balance("permission"))
+    with pytest.raises(backup.BackupError, match="unavailable"):
+        backup.reserve(URL)
+
+    def revoke(token):
+        with WorkerSessionLocal() as db, db.begin():
+            db.execute(delete(ApplicationSetting).where(ApplicationSetting.key == config.KEYS[1]))
+        return backup.credits.Balance("ok", 100, 5000)
+    monkeypatch.setattr(backup.credits, "preflight", revoke)
+    with pytest.raises(backup.BackupError):
+        backup.reserve(URL)
+    with WorkerSessionLocal() as db:
+        assert db.scalar(select(func.count()).select_from(SourceRequest)) == 0
+
+
+def test_settings_priority_encryption_duplicate_key_balance_and_restore(ledger, monkeypatch):
+    from app.api import instagram_backup as api
+    from unittest.mock import AsyncMock
+    async def exercise():
+        async with AsyncSessionLocal() as db:
+            user = User(telegram_id=89544223313, first_name="Backup pool test")
+            db.add(user)
+            await db.flush()
+            context = SimpleNamespace(user_id=user.id)
+            before = await config.public_config(db)
+            assert before["slots"] == [1]
+
+            async def save(current, **changes):
+                payload = config.BackupChange(actor_telegram_id=user.telegram_id,
+                    expected_version=current["version"], enabled=True, slot=2, **changes)
+                return await config.configure(db, payload, context)
+            with pytest.raises(ValueError, match="Already configured"):
+                await save(before, token="test-private-key")
+            added = await save(before, token="secret-two")
+            assert added["slots"] == [1, 2] and "secret-two" not in str(added)
+            first = await save(added, promote=True)
+            assert first["slots"] == [2, 1]
+            row = await db.scalar(select(ApplicationSetting).where(ApplicationSetting.key == config.KEYS[2]))
+            assert row.is_sensitive and row.value_json is None and "secret-two" not in row.encrypted_value
+            actor = user.telegram_id
+            await db.commit()
+            monkeypatch.setattr(api.AdminAccessService, "require_permission", AsyncMock(return_value=context))
+            result = await api.balances(actor, db)
+            assert "secret-two" not in str(result) and "test-private-key" not in str(result)
+            assert result["accounts"][0]["slot"] == 2 and result["accounts"][0]["usable"] == 4995
+            await config.disable_after_restore(db)
+            assert not (await config.public_config(db))["enabled"]
+            await db.rollback()
+        await engine.dispose()
+    asyncio.run(exercise())
+    assert backup.reserve(URL)[2] == "secret-two"
+
+
+def test_legacy_snapshot_reused_without_reading_billing(ledger, monkeypatch):
+    import hashlib
+    key = hashlib.sha256(f"{settings.telegram_bot_token}|test-private-key|{URL}".encode()).hexdigest()
+    with WorkerSessionLocal() as db, db.begin():
+        db.add(SourceRequest(provider="brightdata", source_key=key, status="pending", snapshot_id="sd_legacy"))
+    monkeypatch.setattr(backup.credits, "preflight", lambda _: pytest.fail("No new trigger"))
+    assert backup.reserve(URL)[1:] == ("sd_legacy", "test-private-key", False)

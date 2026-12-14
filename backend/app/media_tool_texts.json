@@ -12449,8 +12449,8 @@
   },
   "backup_panel": {
     "label": "🌐 پشتیبان ریلزهای عمومی — Bright Data",
-    "fa": "🌐 پشتیبان ریلزهای عمومی — Bright Data\nوضعیت: {enabled}\nکلید: {key_status}\nدرخواست امروز: {day_used} / {daily}\nدرخواست این ماه: {month_used} / {monthly}\n\nفقط هنگام محدودشدن مسیر اصلی استفاده می‌شود. سقف‌ها بر اساس UTC و تعداد درخواست جدید هستند؛ درخواست ناموفق یا نامشخص هم شمرده می‌شود.\nاین سقف‌ها تضمین رایگان‌بودن نیستند؛ اعتبار حساب بین سرویس‌های Bright Data مشترک است. برای استفاده بدون هزینه، حساب را بدون موجودی پولی و شارژ خودکار نگه دارید. پس از بازیابی بکاپ، این اتصال خاموش می‌شود.\nفایل‌ها پس از ارسال حذف می‌شوند.",
-    "en": "🌐 Public Reels backup — Bright Data\nStatus: {enabled}\nAPI key: {key_status}\nToday: {day_used} / {daily}\nThis month: {month_used} / {monthly}\n\nUsed only when the direct route is rate limited. UTC limits count new requests, including failed or uncertain attempts.\nThese caps do not guarantee free usage: Bright Data credits are shared across services. For no-cost use, keep the account without paid balance or automatic recharge. Restoring a backup disables this connection.\nMedia files are deleted after delivery.",
+    "fa": "🌐 پشتیبان ریلزهای عمومی — Bright Data\nوضعیت: {enabled}\nکلید: {key_status}\nدرخواست امروز: {day_used} / {daily}\nدرخواست این ماه: {month_used} / {monthly}\n\nفقط هنگام محدودشدن مسیر اصلی استفاده می‌شود. سقف‌ها بر اساس UTC و برای مجموع حساب‌ها هستند. درخواست ناموفق یا نامشخص هم شمرده می‌شود.\nقبل از هر درخواست جدید، اعتبار رایگان بررسی می‌شود. اگر موجودی نامشخص باشد، ربات از آن حساب استفاده نمی‌کند. هزینهٔ نهایی به مصرف سایر سرویس‌ها و صورتحساب شرکت هم بستگی دارد. پس از بازیابی بکاپ، این اتصال خاموش می‌شود.",
+    "en": "🌐 Public Reels backup — Bright Data\nStatus: {enabled}\nAPI key: {key_status}\nToday: {day_used} / {daily}\nThis month: {month_used} / {monthly}\n\nUsed only when the direct route is rate limited. UTC limits apply across all accounts, including failed or uncertain requests. Accounts without a verified free balance are skipped before new requests. Other services and provider billing can affect final charges. Restoring a backup disables this connection.",
     "fields": [
       "daily",
       "day_used",
@@ -12573,9 +12573,11 @@
   },
   "backup_prompt_token": {
     "label": "کلید API حساب Bright Data را بفرستید. پیام حاوی کلید در صورت",
-    "fa": "کلید API حساب Bright Data را بفرستید. پیام حاوی کلید در صورت امکان حذف می‌شود و کلید در دیتابیس رمزگذاری خواهد شد. ثبت کلید، پشتیبان را فعال نمی‌کند.",
-    "en": "Send your Bright Data API key. The key message will be deleted when possible and the key encrypted in the database. Adding a key does not enable the backup.",
-    "fields": [],
+    "fa": "کلید API حساب {slot} را برای دسترسی به Reels و خواندن اعتبار (billing.read) بفرستید. فقط کلید حساب مجاز را وارد کنید. اگر پشتیبان روشن باشد، ربات از این کلید هم استفاده خواهد کرد. ربات کلید را رمزگذاری می‌کند و در صورت امکان پیام را حذف می‌کند.",
+    "en": "Send the API key for account {slot} with Reels and billing.read access. Use an authorized account only. If backup is on, this key will also be used. The bot encrypts the key and deletes your message when possible.",
+    "fields": [
+      "slot"
+    ],
     "maximum": 1000,
     "html": false,
     "scope": "common"
@@ -12690,6 +12692,165 @@
     "en": "Original",
     "fields": [],
     "maximum": 40,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_accounts": {
+    "label": "مدیریت حساب‌ها",
+    "fa": "مدیریت حساب‌ها",
+    "en": "Manage accounts",
+    "fields": [],
+    "maximum": 700,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_check": {
+    "label": "🔎 بررسی اعتبار حساب‌ها",
+    "fa": "🔎 بررسی اعتبار حساب‌ها",
+    "en": "🔎 Check account credits",
+    "fields": [],
+    "maximum": 700,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_pool": {
+    "label": "حساب‌های Bright Data: {count} از {maximum}",
+    "fa": "حساب‌های Bright Data: {count} از {maximum}\n\nربات از اولین حساب با اعتبار کافی استفاده می‌کند. برای تغییر کلید، اولویت یا حذف، حساب را انتخاب کنید. فقط حساب‌های مستقلی را اضافه کنید که مجاز به استفاده از آن‌ها برای این ربات هستید. چند کلید از یک حساب، اعتبار بیشتری ایجاد نمی‌کند.",
+    "en": "Bright Data accounts: {count} of {maximum}\n\nThe first account with enough credits is used. Select an account to change its key, priority or remove it. Only add independent accounts authorized for this bot. Multiple keys on the same account share credits.",
+    "fields": [
+      "count",
+      "maximum"
+    ],
+    "maximum": 700,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_account": {
+    "label": "اولویت {rank} • حساب {slot}",
+    "fa": "اولویت {rank} • حساب {slot}",
+    "en": "Priority {rank} • Account {slot}",
+    "fields": [
+      "rank",
+      "slot"
+    ],
+    "maximum": 700,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_detail": {
+    "label": "حساب {slot} • اولویت {rank}",
+    "fa": "حساب {slot} • اولویت {rank}\nکلید جدید جایگزین کلید فعلی می‌شود. در صورت حذف یا تعویض کلید، ممکن است پیگیری درخواست‌های قبلی این حساب ممکن نباشد.",
+    "en": "Account {slot} • Priority {rank}\nReplacing or removing the key may prevent pending requests from completing.",
+    "fields": [
+      "rank",
+      "slot"
+    ],
+    "maximum": 700,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_add": {
+    "label": "➕ افزودن حساب",
+    "fa": "➕ افزودن حساب",
+    "en": "➕ Add account",
+    "fields": [],
+    "maximum": 700,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_first": {
+    "label": "انتقال به اولویت اول",
+    "fa": "انتقال به اولویت اول",
+    "en": "Move to first priority",
+    "fields": [],
+    "maximum": 700,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_delete": {
+    "label": "حذف این حساب از ربات",
+    "fa": "حذف این حساب از ربات",
+    "en": "Remove this account from the bot",
+    "fields": [],
+    "maximum": 700,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_confirm_delete": {
+    "label": "کلید حساب {slot} از ربات حذف شود؟ با حذف آخرین حساب، پشتیبان خام",
+    "fa": "کلید حساب {slot} از ربات حذف شود؟ با حذف آخرین حساب، پشتیبان خاموش می‌شود.",
+    "en": "Remove account {slot} from the bot? Removing the last account switches the backup off.",
+    "fields": [
+      "slot"
+    ],
+    "maximum": 700,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_main": {
+    "label": "بازگشت به پشتیبان اینستاگرام",
+    "fa": "بازگشت به پشتیبان اینستاگرام",
+    "en": "Back to Instagram backup",
+    "fields": [],
+    "maximum": 700,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_credit": {
+    "label": "حساب {slot}: {left} از {included} اعتبار باقی مانده",
+    "fa": "حساب {slot}: {left} از {included} اعتبار باقی مانده\nقابل استفاده برای ربات: {usable} اعتبار",
+    "en": "Account {slot}: {left} of {included} credits left\nAvailable to the bot: {usable} credits",
+    "fields": [
+      "included",
+      "left",
+      "slot",
+      "usable"
+    ],
+    "maximum": 700,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_reserve": {
+    "label": "ربات {reserve} اعتبار آخر هر حساب را مصرف نمی‌کند. عدد قابل استف",
+    "fa": "ربات {reserve} اعتبار آخر هر حساب را مصرف نمی‌کند. عدد قابل استفاده، رزروهای ربات را هم در نظر می‌گیرد. سقف‌های روزانه و ماهانه برای همهٔ حساب‌ها مشترک‌اند.",
+    "en": "The bot holds back the last {reserve} credits per account. Available credits also account for local reservations. Daily and monthly caps apply across all accounts.",
+    "fields": [
+      "reserve"
+    ],
+    "maximum": 700,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_credit_disabled": {
+    "label": "حساب {slot}: سهمیهٔ رایگان فعال نیست.",
+    "fa": "حساب {slot}: سهمیهٔ رایگان فعال نیست.",
+    "en": "Account {slot}: Free tier is disabled.",
+    "fields": [
+      "slot"
+    ],
+    "maximum": 700,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_credit_permission": {
+    "label": "حساب {slot}: کلید یا مجوز billing.read را بررسی کنید.",
+    "fa": "حساب {slot}: کلید یا مجوز billing.read را بررسی کنید.",
+    "en": "Account {slot}: Check the API key and billing.read permission.",
+    "fields": [
+      "slot"
+    ],
+    "maximum": 700,
+    "html": false,
+    "scope": "common"
+  },
+  "backup_credit_unavailable": {
+    "label": "حساب {slot}: دریافت موجودی ممکن نشد.",
+    "fa": "حساب {slot}: دریافت موجودی ممکن نشد.",
+    "en": "Account {slot}: Could not read the balance.",
+    "fields": [
+      "slot"
+    ],
+    "maximum": 700,
     "html": false,
     "scope": "common"
   }

@@ -524,6 +524,12 @@ def run_monitor() -> None:
             save_snapshot(states, metrics, thresholds)
         except Exception:
             pass
+        if redis_healthy:
+            try:
+                from app.services.instagram_credits import flush_alerts
+                flush_alerts(operations_cache.routes())
+            except Exception:
+                print("Instagram backup credit alert check unavailable")
         time.sleep(thresholds["interval_seconds"])
 
 
