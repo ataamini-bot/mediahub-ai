@@ -23,6 +23,7 @@ ChannelLanguage = Literal["all", "fa", "en"]
 
 class BotConfigurationResponse(BaseModel):
     language: Literal["fa", "en"]
+    tool_texts: dict[str, str] = Field(default_factory=dict)
     content: dict[str, str]
     buttons: dict[str, str]
     button_styles: dict[str, ButtonStyle] = Field(default_factory=dict)
@@ -112,8 +113,12 @@ class RequiredChannelResponse(BaseModel):
     updated_at: datetime
 
 
-class SupportTicketCreate(BaseModel):
+class SupportSender(BaseModel):
     telegram_id: int = Field(gt=0)
+    username: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9_]+$")
+
+
+class SupportTicketCreate(SupportSender):
     category: SupportCategory
     body: str | None = Field(default=None, max_length=3900)
     telegram_file_id: str | None = Field(default=None, max_length=512)
@@ -131,8 +136,7 @@ class SupportReplyCreate(BaseModel):
     body: str = Field(min_length=1, max_length=3900)
 
 
-class SupportUserReplyCreate(BaseModel):
-    telegram_id: int = Field(gt=0)
+class SupportUserReplyCreate(SupportSender):
     body: str | None = Field(default=None, max_length=3900)
     telegram_file_id: str | None = Field(default=None, max_length=512)
     file_type: SupportFileType | None = None
@@ -177,6 +181,7 @@ class SupportTicketResponse(BaseModel):
     messages: list[dict[str, Any]]
     events: list[dict[str, Any]] = Field(default_factory=list)
     recipients: list[int] = Field(default_factory=list)
+    recipient_languages: dict[int, str] = Field(default_factory=dict)
 
 
 class SupportTicketPageResponse(BaseModel):

@@ -22,9 +22,10 @@ from app.services.backend import BackendAPIError
 
 def test_superadmin_sees_all_foundation_menu_entries():
     keyboard = build_admin_home_keyboard(set(), is_superadmin=True)
-    callbacks = [row[0].callback_data for row in keyboard.inline_keyboard]
+    callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
 
     assert callbacks == [
+        "affiliate:list:1",
         "coupon:home:1",
         "credit:admin",
         "broadcast:home:1",

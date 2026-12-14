@@ -133,6 +133,7 @@ def serialize_plan(plan) -> AdminPlanResponse:
         price_usdt=plan.price_usdt,
         duration_days=plan.duration_days,
         daily_download_limit=plan.daily_download_limit,
+        tool_limits=plan.tool_limits or {},
         download_limit_period=plan.download_limit_period,
         max_file_size_mb=plan.max_file_size_mb,
         max_quality=plan.max_quality,
@@ -265,6 +266,8 @@ async def update_application_setting(
         if context.user_id is None:
             raise AdminAccessDenied("Administrator user is not registered")
 
+        if key.strip().lower().startswith("sources."):
+            raise SettingValidationError("Use the dedicated source settings endpoint")
         if key.startswith("notifications.") and not context.is_superadmin:
             raise AdminAccessDenied("Only a superadmin can change notification destinations")
         if key.startswith("monitor."):
@@ -366,6 +369,7 @@ async def create_plan(
             price=data.price,
             price_usdt=data.price_usdt,
             daily_download_limit=data.daily_download_limit,
+            tool_limits=data.tool_limits,
             download_limit_period=data.download_limit_period,
             max_file_size_mb=data.max_file_size_mb,
             max_quality=data.max_quality,
@@ -418,6 +422,7 @@ async def update_plan(
             price_usdt_supplied="price_usdt" in data.model_fields_set,
             daily_download_limit=data.daily_download_limit,
             daily_limit_supplied="daily_download_limit" in data.model_fields_set,
+            tool_limits=data.tool_limits,
             download_limit_period=data.download_limit_period,
             max_file_size_mb=data.max_file_size_mb,
             max_quality=data.max_quality,

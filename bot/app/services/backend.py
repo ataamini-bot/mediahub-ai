@@ -1,4 +1,5 @@
 import os
+import re
 
 import aiohttp
 from aiogram.types import Message
@@ -34,6 +35,13 @@ def _internal_headers() -> dict[str, str]:
     return {
         "X-Internal-API-Key": BOT_BACKEND_API_KEY,
     }
+
+
+def referral_code(message: Message) -> str | None:
+    if message.chat.type != "private":
+        return None
+    match = re.fullmatch(r"/start(?:@\w+)?\s+aff_([A-Za-z0-9_-]{16})", (message.text or "").strip())
+    return match[1] if match else None
 
 
 async def register_telegram_user(
@@ -76,6 +84,10 @@ async def register_telegram_user(
             user.language_code
             or "",
     }
+
+    code = referral_code(message)
+    if code:
+        params["affiliate_code"] = code
 
     async with aiohttp.ClientSession(
         timeout=timeout
@@ -237,6 +249,7 @@ async def delete_required_channel(
 async def create_support_ticket(
     *,
     telegram_id: int,
+    username: str | None,
     category: str,
     body: str | None,
     telegram_file_id: str | None,
@@ -247,6 +260,7 @@ async def create_support_ticket(
         "/support/tickets",
         payload={
             "telegram_id": telegram_id,
+            "username": username,
             "category": category,
             "body": body,
             "telegram_file_id": telegram_file_id,
@@ -292,6 +306,7 @@ async def get_user_support_ticket(*, telegram_id: int, ticket_id: int) -> dict:
 async def user_reply_support_ticket(
     *,
     telegram_id: int,
+    username: str | None,
     ticket_id: int,
     body: str | None,
     telegram_file_id: str | None,
@@ -302,6 +317,7 @@ async def user_reply_support_ticket(
         f"/support/tickets/{ticket_id}/reply",
         payload={
             "telegram_id": telegram_id,
+            "username": username,
             "body": body,
             "telegram_file_id": telegram_file_id,
             "file_type": file_type,
@@ -783,6 +799,9 @@ async def get_media_info(
     playlist_index: int | None = None,
 ) -> dict:
 
+    from app.middleware.interface import ui_actor
+    actor = ui_actor.get()
+
     timeout = (
         aiohttp.ClientTimeout(
             total=180
@@ -796,6 +815,7 @@ async def get_media_info(
         async with session.get(
             f"{BACKEND_URL}/downloads/info",
             params={
+                **({"telegram_id": actor} if actor else {}),
                 "url":
                     source_url,
 
@@ -844,6 +864,7 @@ async def create_download_job(
     output_format: str | None = None,
     playlist_index: int | None = None,
     estimated_size_bytes: int | None = None,
+    cache_only: bool = False,
 ) -> dict:
 
     timeout = (
@@ -876,6 +897,7 @@ async def create_download_job(
 
         "estimated_size_bytes":
             estimated_size_bytes,
+        **({"cache_only": True} if cache_only else {}),
     }
 
     async with aiohttp.ClientSession(
@@ -1041,9 +1063,20 @@ async def release_download_files(job_id: int):
     return await _post_job_action(job_id, "release-files", "Temporary file cleanup failed")
 
 
+async def claim_download_delivery(job_id: int) -> dict:
+    return await _post_job_action(job_id, "claim-delivery", "Delivery claim failed")
+
+
+async def invalidate_cached_download(job_id: int) -> dict:
+    return await _post_job_action(job_id, "invalidate-cached-file", "Cache invalidation failed")
+
+
 async def mark_download_delivered(
     job_id: int,
+    receipt: dict | None = None,
 ) -> dict:
+    if receipt is not None:
+        return await _payment_request("POST", f"/downloads/{job_id}/delivered", payload=receipt)
     return await _post_job_action(
         job_id,
         "delivered",

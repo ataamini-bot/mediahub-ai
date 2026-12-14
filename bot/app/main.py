@@ -16,7 +16,7 @@ from urllib.parse import urljoin, urlparse
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
-from aiogram.filters import BaseFilter, CommandStart, StateFilter
+from aiogram.filters import BaseFilter, Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.redis import RedisStorage
 from aiogram.types import (
@@ -59,8 +59,10 @@ from app.handlers.customers import router as customers_router
 from app.handlers.backups import router as backups_router
 from app.handlers.broadcasts import router as broadcasts_router
 from app.services.broadcast_sender import run_broadcast_sender
+from app.services.instagram_alerts import alerts as instagram_alerts, instagram_code
 from app.handlers.credit import router as credit_router
 from app.handlers.coupons import router as coupons_router
+from app.handlers.affiliates import router as affiliates_router
 from app.handlers.coupon_checkout import router as coupon_checkout_router
 from app.services.credit_notices import run_credit_notices
 from app.handlers.conversion import (
@@ -69,6 +71,7 @@ from app.handlers.conversion import (
     router as conversion_router,
 )
 from app.handlers.home import (
+    restore_main_menu,
     router as home_router,
 )
 from app.handlers.experience import (
@@ -81,6 +84,10 @@ from app.handlers.admin import (
 )
 from app.handlers.admin_settings import (
     router as admin_settings_router,
+)
+from app.handlers.admin_instagram_backup import (
+    open_instagram_backup,
+    router as admin_instagram_backup_router,
 )
 from app.handlers.admin_experience import (
     router as admin_experience_router,
@@ -128,6 +135,8 @@ from app.services.backend import (
     get_download_entitlement,
     get_media_info,
     mark_download_delivered,
+    claim_download_delivery,
+    invalidate_cached_download,
     release_download_files,
     pause_download_job,
     register_telegram_user,
@@ -187,13 +196,30 @@ dp.message.outer_middleware(InterfaceContext())
 dp.callback_query.outer_middleware(InterfaceContext())
 dp.callback_query.outer_middleware(InterfaceCallbacks(dp.storage.redis))
 
+# Root handlers run before every child router, regardless of the current FSM
+# state. A command must never become a receipt, support reply or admin setting.
+dp.message.register(
+    restore_main_menu,
+    Command("menu", "منو"),
+    F.chat.type == "private",
+)
+
+dp.message.register(
+    open_instagram_backup,
+    Command("igbackup"),
+    F.chat.type == "private",
+)
+
 dp.include_router(operations_router)
 dp.include_router(customers_router)
 dp.include_router(backups_router)
 dp.include_router(broadcasts_router)
 dp.include_router(credit_router)
+dp.include_router(affiliates_router)
 dp.include_router(coupons_router)
 dp.include_router(coupon_checkout_router)
+from app.handlers.media_tools import router as media_tools_router
+dp.include_router(media_tools_router)
 dp.include_router(conversion_router)
 dp.include_router(
     experience_router
@@ -203,6 +229,7 @@ dp.include_router(
 dp.include_router(
     admin_settings_router
 )
+dp.include_router(admin_instagram_backup_router)
 dp.include_router(
     admin_experience_router
 )
@@ -270,6 +297,13 @@ class DownloadMessageFilter(
 
 
 def download_error_text(exc: Exception) -> str:
+    code = instagram_code(exc)
+    if code is None:
+        code = exc.detail.get("code") if isinstance(exc, BackendAPIError) and isinstance(exc.detail, dict) else str(exc)
+    if code in {"instagram_rate_limited", "download_queue_full", "telegram_cached_file_expired",
+                "instagram_backup_pending", "instagram_backup_limit", "instagram_backup_unavailable"}:
+        from app.tool_texts import tool_text
+        return tool_text("error_" + code)
     if not isinstance(exc, BackendAPIError) or not isinstance(exc.detail, dict):
         return str(exc)[:1000]
 
@@ -328,6 +362,25 @@ def download_error_text(exc: Exception) -> str:
         return _tr("⏸ دریافت دانلود جدید موقتاً غیرفعال است.")
 
     return str(exc.detail.get("message") or exc)[:1000]
+
+
+async def _instagram_notice(message, exc, stage, *, source_url=None, job_id=None,
+                            offer_to=None, edit=True):
+    code = instagram_code(exc, source_url)
+    if not code:
+        return False
+    from app.tool_texts import tool_text
+    detail = getattr(exc, "detail", None)
+    delay = detail.get("retry_after") if isinstance(detail, dict) else None
+    instagram_alerts.report(code, stage, retry_after=delay, job_id=job_id)
+    if offer_to is not None and await _offer_cached_reel(message, source_url, offer_to, exc):
+        return True
+    copy = tool_text("error_" + code)
+    if edit:
+        await safe_edit_message(message, html.escape(copy), reply_markup=None)
+    else:
+        await message.answer(copy, parse_mode=None)
+    return True
 
 
 def download_error_markup(exc: Exception):
@@ -2967,6 +3020,9 @@ async def wait_for_download(
                 _tr("خطای نامشخص")
             )
 
+            if await _instagram_notice(message, error, "worker", source_url=job.get("source_url"),
+                                       job_id=job_id):
+                return job
             raise RuntimeError(
                 error
             )
@@ -2995,6 +3051,12 @@ async def send_downloaded_file(
     media_info: dict | None = None,
 ) -> None:
     job_id = int(job["id"])
+    claim = await claim_download_delivery(job_id)
+    if not claim.get("claimed"):
+        # A concurrent poller or an interrupted send owns delivery. In
+        # particular, do not delete the other poller's in-flight local file.
+        return
+    cached_file = job.get("telegram_file_id")
     path = Path(job["file_path"]) if job.get("file_path") else None
 
     def unlink_output():
@@ -3006,11 +3068,14 @@ async def send_downloaded_file(
             print(f"Temporary output cleanup requires retry: job={job_id}, {type(exc).__name__}")
 
     try:
-        if path is None:
-            raise RuntimeError("Downloaded file path is missing")
-        if not path.is_file():
-            raise FileNotFoundError("Downloaded file is no longer available")
-        file_size = path.stat().st_size
+        if cached_file:
+            file_size = int(job.get("file_size") or 0)
+        else:
+            if path is None:
+                raise RuntimeError("Downloaded file path is missing")
+            if not path.is_file():
+                raise FileNotFoundError("Downloaded file is no longer available")
+            file_size = path.stat().st_size
         if file_size <= 0:
             raise RuntimeError("Downloaded file is empty")
         if file_size > MAX_DOWNLOAD_SIZE_BYTES:
@@ -3025,7 +3090,9 @@ async def send_downloaded_file(
             f"📦 حجم فایل: <b>{size_label}</b>\n\n"
             "📤 <b>در حال ارسال فایل به تلگرام...</b>"
         ), reply_markup=None)
-        filename = media_filename((media_info or {}).get("title"), path.suffix or ".mp4")
+        suffix = Path(job.get("telegram_filename") or "file.mp4").suffix if cached_file else (path.suffix or ".mp4")
+        filename = job.get("telegram_filename") if cached_file else media_filename((media_info or {}).get("title"), suffix)
+        upload = cached_file or FSInputFile(str(path), filename=filename)
         compatible = job.get("media_type") == "video" and job.get("output_format") == "mp4"
         caption = _completed_file_caption(filename, size_label, job, media_info)
         if job.get("media_type") == "video":
@@ -3034,23 +3101,54 @@ async def send_downloaded_file(
                 if ui_language.get() == "en" else "\n\nاگر ویدئو پخش نشد، «نسخهٔ سازگار» را بزنید."
             )
         upload_started = time.monotonic()
-        await message.answer_document(
-            document=FSInputFile(str(path), filename=filename),
-            disable_content_type_detection=True,
-            caption=caption,
-            parse_mode="HTML",
-            reply_markup=build_completed_download_keyboard(job_id,
+        markup = build_completed_download_keyboard(job_id,
                 media_type=str(job.get("media_type") or "video"),
                 compatible=compatible,
-                source_media_type="image" if job.get("media_type") == "image" else _source_media_type(media_info)),
-        )
+                source_media_type="image" if job.get("media_type") == "image" else _source_media_type(media_info))
+        music = (media_info or {}).get("music")
+        if music:
+            from app.music_presentation import music_file_presentation
+            caption, markup = music_file_presentation(music, job_id)
+        file_kind = "audio" if music and suffix.lower() in {".mp3", ".m4a"} else "document"
+        if cached_file and job.get("telegram_file_kind") != file_kind:
+            await invalidate_cached_download(job_id)
+            raise RuntimeError("telegram_cached_file_expired")
+        try:
+            if file_kind == "audio":
+                sent = await message.answer_audio(
+                    audio=upload, title=music["title"][:128], performer=music["artist"][:128],
+                    duration=int((media_info or {}).get("duration") or 0),
+                    caption=caption, parse_mode="HTML", reply_markup=markup)
+            else:
+                sent = await message.answer_document(
+                    document=upload, disable_content_type_detection=True,
+                    caption=caption, parse_mode="HTML", reply_markup=markup)
+        except Exception as exc:
+            from aiogram.exceptions import TelegramBadRequest
+            definite_invalid_id = (isinstance(exc, TelegramBadRequest) and any(value in str(exc).lower()
+                for value in ("wrong file identifier", "file_id invalid", "file reference expired", "wrong remote file id")))
+            if cached_file and definite_invalid_id:
+                await invalidate_cached_download(job_id)
+                raise RuntimeError("telegram_cached_file_expired") from None
+            raise
+        media = getattr(sent, file_kind, None)
+        file_id = getattr(media, "file_id", None)
+        receipt = {"file_id": file_id, "file_kind": file_kind, "filename": filename} if isinstance(file_id, str) and file_id else None
         print(f"Telegram media sent: job={job_id}, bytes={file_size}, elapsed_s={time.monotonic()-upload_started:.2f}")
         # Remove the bytes immediately after Telegram accepts the file, even
         # when delivery accounting is temporarily unreachable.
         unlink_output()
+        if music:
+            try:
+                await status_message.delete()
+            except Exception:
+                pass
         for attempt in range(3):
             try:
-                await mark_download_delivered(job_id)
+                if receipt is None:
+                    await mark_download_delivered(job_id)
+                else:
+                    await mark_download_delivered(job_id, receipt)
                 break
             except Exception as exc:
                 print(f"Delivery confirmation failed: job={job_id}, attempt={attempt+1}, {type(exc).__name__}")
@@ -3519,6 +3617,7 @@ async def download_more_callback(callback: CallbackQuery) -> None:
         )
         return
     output, job_id = match[1], int(match[2])
+    source_url = None
     await callback.answer("Loading…" if ui_language.get() == "en" else "در حال دریافت…")
     try:
         original = await get_download_job(job_id, telegram_id=callback.from_user.id)
@@ -3540,6 +3639,8 @@ async def download_more_callback(callback: CallbackQuery) -> None:
         else:
             await _open_source_picker(callback.message, selection, token, output)
     except Exception as exc:
+        if await _instagram_notice(callback.message, exc, "metadata", source_url=source_url, edit=False):
+            return
         print(f"Completed-media action failed: {type(exc).__name__}: {exc}")
         await callback.message.answer(
             "❌ This media could not be loaded. Try again or send its link again."
@@ -3623,6 +3724,7 @@ async def download_again_callback(callback: CallbackQuery) -> None:
                               "این درخواست در حال انجام است.", show_alert=True)
         return
     REPEAT_DOWNLOADS.add(key)
+    source_url = status_message = None
     try:
         original = await get_download_job(original_job_id, telegram_id=callback.from_user.id)
         if original.get("status") != "completed":
@@ -3682,6 +3784,9 @@ async def download_again_callback(callback: CallbackQuery) -> None:
             except Exception as exc:
                 print(f"Redownload status cleanup failed: {type(exc).__name__}")
     except Exception as exc:
+        if await _instagram_notice(status_message or callback.message, exc, "admission",
+                                   source_url=source_url, edit=status_message is not None):
+            return
         print(f"Redownload failed: {type(exc).__name__}")
         await callback.message.answer(
             ("❌ The download could not be started again.\n\n" if english else "❌ دانلود مجدد شروع نشد.\n\n")
@@ -4118,6 +4223,8 @@ async def media_entry_callback(
 
         except Exception as exc:
 
+            if await _instagram_notice(message, exc, "admission", source_url=source_url):
+                return
             print(
                 "Image download callback error: "
                 f"{type(exc).__name__}: "
@@ -4226,6 +4333,8 @@ async def media_entry_callback(
 
     except Exception as exc:
 
+        if await _instagram_notice(message, exc, "metadata", source_url=source_url):
+            return
         print(
             "Media entry error: "
             f"{type(exc).__name__}: "
@@ -4578,6 +4687,8 @@ async def _selection_media_info(
 
     except Exception as exc:
 
+        if not result and instagram_code(exc, source_url):
+            raise
         print(
             "Could not refresh media metadata: "
             f"{type(exc).__name__}: {exc}"
@@ -4734,6 +4845,9 @@ async def _media_selection_action(callback: CallbackQuery, output: str) -> None:
             text += "\n" + html.escape(str(selection.get("source_url") or "")[:2048])
             await callback.message.answer(text, parse_mode="HTML")
     except Exception as exc:
+        if await _instagram_notice(callback.message, exc, "metadata",
+                                   source_url=selection.get("source_url"), edit=False):
+            return
         print(f"Media action failed: {type(exc).__name__}: {exc}")
         await callback.message.answer(
             "❌ This media could not be loaded. Please try again."
@@ -4879,6 +4993,8 @@ async def audio_format_callback(callback: CallbackQuery) -> None:
             reply_markup=None,
         )
     except Exception as exc:
+        if await _instagram_notice(status_message, exc, "admission", source_url=source_url):
+            return
         await safe_edit_message(
             status_message,
             (
@@ -4979,6 +5095,58 @@ async def quality_callback(callback: CallbackQuery) -> None:
     await _switch_video_picker(callback, token, selection, height=height)
 
 
+async def _offer_cached_reel(status: Message, source_url: str, user_id: int, exc: Exception) -> bool:
+    """Expose only the confirmed variants returned for this rate-limited URL."""
+    if not isinstance(exc, BackendAPIError) or not isinstance(exc.detail, dict):
+        return False
+    options = exc.detail.get("cached_reels")
+    if exc.status_code != 503 or not isinstance(options, list):
+        return False
+    from app.tool_texts import tool_text
+    choices = [item for item in options[:16] if isinstance(item, dict)
+               and type(item.get("height")) is int and 0 < item["height"] <= 2160
+               and item.get("output_format") in (None, "mp4")
+               and type(item.get("size")) is int and 0 < item["size"] <= MAX_DOWNLOAD_SIZE_BYTES]
+    if not choices:
+        return False
+    token = add_pending_selection(source_url, telegram_id=user_id, media_info={"media_type": "video"})
+    PENDING_SELECTIONS[token].update(cached_reels=choices, cached_message=(status.chat.id, status.message_id))
+    rows = []
+    for index, option in enumerate(choices):
+        label = tool_text("reel_cached_compatible" if option["output_format"] else "reel_cached_original")
+        quality = normalize_quality_label(option["height"])
+        size = format_file_size(option["size"])
+        rows.append([InlineKeyboardButton(text=f"{quality} · {label} · {size}",
+                                          callback_data=f"reel_file:{token}:{index}")])
+    if await safe_edit_message(status, html.escape(tool_text("reel_cached_menu")),
+                               reply_markup=InlineKeyboardMarkup(inline_keyboard=rows)):
+        return True
+    PENDING_SELECTIONS.pop(token, None)
+    return False
+
+
+@dp.callback_query(F.data.startswith("reel_file:"))
+async def cached_reel_callback(callback: CallbackQuery) -> None:
+    match = re.fullmatch(r"reel_file:([a-f0-9]{10}):([0-9]{1,2})", callback.data or "")
+    if not match:
+        await callback.answer(_tr("❌ درخواست نامعتبر است."), show_alert=True)
+        return
+    token, index = match[1], int(match[2])
+    selection = await _selection_for_callback(callback, token)
+    if not selection:
+        return
+    choices = selection.get("cached_reels") or []
+    message = callback.message
+    if (selection.get("cached_message") != (message.chat.id, message.message_id)
+            or index >= len(choices) or PENDING_SELECTIONS.pop(token, None) is not selection):
+        await callback.answer(_tr("⏰ این درخواست منقضی شده است."), show_alert=True)
+        return
+    option = choices[index]
+    height = option["height"]
+    selection.update(device_height=height, sizes={height: option["size"]})
+    await _deliver_selected_video(callback, selection, option["output_format"], cache_only=True)
+
+
 @dp.callback_query(F.data.startswith("video_os:"))
 async def video_device_callback(callback: CallbackQuery) -> None:
     parts = (callback.data or "").split(":")
@@ -4996,7 +5164,10 @@ async def video_device_callback(callback: CallbackQuery) -> None:
     if PENDING_SELECTIONS.pop(token, None) is None:
         await callback.answer(_tr("⏰ این درخواست منقضی شده است."), show_alert=True)
         return
-    output_format = VIDEO_DEVICES[device][2]
+    await _deliver_selected_video(callback, selection, VIDEO_DEVICES[device][2])
+
+
+async def _deliver_selected_video(callback, selection, output_format, *, cache_only=False):
     source_url = selection["source_url"]
     height = selection["device_height"]
     quality = normalize_quality_label(height)
@@ -5043,6 +5214,7 @@ async def video_device_callback(callback: CallbackQuery) -> None:
                     playlist_index
                 ),
                 estimated_size_bytes=estimated_size,
+                **({"cache_only": True} if cache_only else {}),
             )
         )
 
@@ -5122,6 +5294,8 @@ async def video_device_callback(callback: CallbackQuery) -> None:
 
     except Exception as exc:
 
+        if await _instagram_notice(status_message, exc, "admission", source_url=source_url):
+            return
         print(
             "Download error: "
             f"{type(exc).__name__}: "
@@ -5266,6 +5440,7 @@ async def download_handler(
         )
     )
 
+    stage = "metadata"
     try:
 
         media_info = (
@@ -5405,6 +5580,7 @@ async def download_handler(
                 ),
             )
 
+            stage = "admission"
             job = (
                 await create_download_job(
                     source_url=source_url,
@@ -5591,17 +5767,16 @@ async def download_handler(
 
     except Exception as exc:
 
+        if await _instagram_notice(status_message, exc, stage, source_url=source_url,
+                                   offer_to=message.from_user.id if stage == "metadata" else None):
+            return
         print(
             "Media info error: "
             f"{type(exc).__name__}: "
             f"{exc}"
         )
 
-        safe_error = (
-            html.escape(
-                download_error_text(exc)
-            )
-        )
+        safe_error = html.escape(download_error_text(exc))
 
         await safe_edit_message(
             status_message,
@@ -5649,6 +5824,16 @@ async def main():
             "TELEGRAM_BOT_TOKEN is not configured."
         )
 
+    # The music and conversion routers use these helpers without importing this
+    # entrypoint again when launched as ``python -m app.main``. Wire them before
+    # polling can accept any request, including after a process restart.
+    configure_download_runtime(
+        wait_for_download=wait_for_download,
+        send_downloaded_file=send_downloaded_file,
+        download_error_text=download_error_text,
+        download_error_markup=download_error_markup,
+    )
+
     api = (
         TelegramAPIServer.from_base(
             TELEGRAM_BOT_API,
@@ -5682,6 +5867,7 @@ async def main():
         # arbitrary ReplyKeyboard button there. Its supported equivalent is
         # the command-menu button: /menu restores the persistent bottom menu
         # after a user has manually collapsed it.
+        instagram_alerts.bind(bot, dp.storage.redis)
         await configure_telegram_menu_button(bot)
 
         broadcast_task = asyncio.create_task(run_broadcast_sender(bot))
@@ -5695,6 +5881,7 @@ async def main():
 
     finally:
 
+        await instagram_alerts.close()
         if broadcast_task is not None:
             broadcast_task.cancel()
             await asyncio.gather(broadcast_task, return_exceptions=True)

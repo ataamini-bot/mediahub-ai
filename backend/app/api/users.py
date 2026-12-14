@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.internal_auth import require_internal_api_key
@@ -14,6 +15,7 @@ from app.models.user import User, UserStatus
 from app.schemas.user import LanguageUpdate, TelegramUserResponse
 from app.services.admin_access import AdminAccessService
 from app.services.audit import AuditService
+from app.services.affiliates import attribute_new_user
 
 
 router = APIRouter(
@@ -53,6 +55,7 @@ async def get_or_create_telegram_user(
     last_name: str | None = None,
     language_code: str | None = None,
     db: AsyncSession = Depends(get_db),
+    affiliate_code: str | None = None,
 ):
     result = await db.execute(
         select(User).where(
@@ -68,7 +71,8 @@ async def get_or_create_telegram_user(
     )
 
     if user is None:
-        user = User(
+        # A concurrent /start can win the insert. Only its own link may attribute this buyer.
+        user = await db.scalar(insert(User).values(
             telegram_id=telegram_id,
             username=username,
             first_name=first_name,
@@ -77,10 +81,11 @@ async def get_or_create_telegram_user(
             status=UserStatus.ACTIVE,
             is_admin=False,
             last_activity_at=now,
-        )
-
-        db.add(user)
-
+        ).on_conflict_do_nothing(index_elements=[User.telegram_id]).returning(User))
+        if user is not None:
+            await attribute_new_user(db, user, affiliate_code)
+        else:
+            user = (await db.scalars(select(User).where(User.telegram_id == telegram_id))).one()
     else:
         user.username = username
         user.first_name = first_name
