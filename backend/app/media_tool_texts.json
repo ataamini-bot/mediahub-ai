@@ -1,8 +1,8 @@
 {
   "error_instagram_rate_limited": {
     "label": "محدودیت موقت دریافت از اینستاگرام",
-    "fa": "اینستاگرام دریافت محتوا را برای ربات موقتاً محدود کرده است. لطفاً کمی بعد دوباره تلاش کنید. دانلود از سایر سایت‌ها و شناسایی آهنگ از فایل یا ویس همچنان در دسترس است.",
-    "en": "Instagram is temporarily limiting the bot's access. Please try again later. Downloads from other sites and music recognition from uploaded files or voice messages remain available.",
+    "fa": "🛠 در حال بهبود سرعت و پایداری ربات هستیم.\n\nلطفاً حدود یک ساعت دیگر دوباره تلاش کنید.\nاز صبوری شما ممنونیم 💙",
+    "en": "🛠 We’re working to improve the bot’s speed and reliability.\n\nPlease try again in about an hour.\nThanks for your patience 💙",
     "fields": [],
     "maximum": 1000,
     "html": false,
@@ -12422,8 +12422,8 @@
   },
   "error_instagram_backup_limit": {
     "label": "ظرفیت دریافت از منبع پشتیبان امروز یا این ماه تکمیل شده است.",
-    "fa": "ظرفیت دریافت از منبع پشتیبان امروز یا این ماه تکمیل شده است. لطفاً بعداً تلاش کنید یا فایل را مستقیم بفرستید.",
-    "en": "The backup source has reached its daily or monthly allowance. Try later or send the file directly.",
+    "fa": "🛠 در حال بهبود سرعت و پایداری ربات هستیم.\n\nلطفاً حدود یک ساعت دیگر دوباره تلاش کنید.\nاز صبوری شما ممنونیم 💙",
+    "en": "🛠 We’re working to improve the bot’s speed and reliability.\n\nPlease try again in about an hour.\nThanks for your patience 💙",
     "fields": [],
     "maximum": 1000,
     "html": false,
@@ -12431,8 +12431,8 @@
   },
   "error_instagram_backup_unavailable": {
     "label": "دریافت این ویدئو از مسیر پشتیبان فعلاً ممکن نشد. کمی بعد تلا",
-    "fa": "دریافت این ویدئو از مسیر پشتیبان فعلاً ممکن نشد. کمی بعد تلاش کنید یا فایل را مستقیم بفرستید.",
-    "en": "The backup source could not provide this video right now. Try later or send the file directly.",
+    "fa": "🛠 در حال بهبود سرعت و پایداری ربات هستیم.\n\nلطفاً حدود یک ساعت دیگر دوباره تلاش کنید.\nاز صبوری شما ممنونیم 💙",
+    "en": "🛠 We’re working to improve the bot’s speed and reliability.\n\nPlease try again in about an hour.\nThanks for your patience 💙",
     "fields": [],
     "maximum": 1000,
     "html": false,
@@ -12668,8 +12668,8 @@
   },
   "reel_cached_menu": {
     "label": "نسخه‌های موجود ریلز در تلگرام",
-    "fa": "🎬 دریافت مستقیم این ریلز فعلاً محدود است. یکی از نسخه‌های موجود در تلگرام را انتخاب کنید:",
-    "en": "🎬 Direct access to this Reel is temporarily limited. Choose a version available on Telegram:",
+    "fa": "🎬 یکی از نسخه‌های آمادهٔ این ویدئو را انتخاب کنید:",
+    "en": "🎬 Choose an available version of this video:",
     "fields": [],
     "maximum": 300,
     "html": false,

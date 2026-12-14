@@ -38,8 +38,17 @@ sessions. Direct downloads and music recognition samples use the same fallback.
 
 - The panel displays the direct and backup-media pauses separately, in seconds.
   These are shared Redis timers. An unavailable timer is not reported as zero.
-  Zero is not proof of upstream availability. The user-facing estimate rounds
-  the direct retry interval up to minutes; another 429 can extend it.
+  Zero is not proof of upstream availability. The public message suggests trying
+  again in about an hour, independently of the internal throttle. No retry is
+  scheduled. The English and Persian copy can be edited in the bot.
+- On a direct rate limit or unavailable/exhausted backup, the bot reports the
+  technical code and stage to the configured supergroup **Monitoring** topic.
+  A direct wait or worker job number is included when available, never the
+  submitted URL, raw error or Telegram user. A pending backup is not a failure.
+  Notifications must be enabled and the group and topic set. There is no
+  fallback to General or a private chat. A shared Redis slot limits reports
+  to one attempt per 15 minutes per reason and stage. Alerts are best effort
+  and never block the customer response.
 - When a single Reel metadata lookup is throttled and public reuse is enabled,
   the bot can offer previously delivered Telegram documents for the same
   source identity and bot. The picker covers the standard 144p–4K video

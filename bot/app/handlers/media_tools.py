@@ -17,6 +17,7 @@ from app.middleware.interface import ui_language
 from app.keyboards.download import build_active_download_keyboard
 from app.runtime_config import runtime_configuration
 from app.tool_texts import TOOL_TEXTS, tool_text as text
+from app.services.instagram_alerts import alerts as instagram_alerts, instagram_code
 from app.services.backend import BackendAPIError, _payment_request, get_download_entitlement, register_telegram_user
 from app.music_presentation import recovery_keyboard, update_music_card
 from app.navigation import MediaFormInputFilter
@@ -269,6 +270,11 @@ async def submit_tool(message, telegram_id, state, request_id, *, edit_message=F
         if code != "backend_unavailable":
             cleanup_tool_state({**data, "tool_queued": False})
             await state.clear()
+        incident = instagram_code(exc, data.get("tool_source_url"))
+        if incident:
+            instagram_alerts.report(incident, "music")
+            await message.answer(friendly_error(incident), parse_mode=None)
+            return
         await message.answer(friendly_error(code), reply_markup=status_keyboard(request_id) if code == "backend_unavailable" else None)
         return
     if edit_message:
@@ -357,6 +363,11 @@ async def show_result(message, telegram_id, request_id, row, *, auto_download=Tr
         await update_music_card(message, html.escape(text('still_processing')), reply_markup=status_keyboard(request_id))
         return
     if status != "completed":
+        incident = instagram_code(row.get("error_code")) if status == "failed" else None
+        if incident:
+            instagram_alerts.report(incident, "music")
+            await update_music_card(message, html.escape(friendly_error(incident)), reply_markup=None)
+            return
         prompt = text('request_cancelled') if status == "cancelled" else friendly_error(row.get("error_code") or "input_expired")
         await update_music_card(message, html.escape(prompt),
             reply_markup=recovery_keyboard(no_match=row.get("error_code") == "music_not_found"))

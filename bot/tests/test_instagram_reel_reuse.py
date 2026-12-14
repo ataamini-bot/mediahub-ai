@@ -10,14 +10,22 @@ from app.services.backend import BackendAPIError
 from tests.test_admin_navigation import ui
 
 
-@pytest.mark.parametrize("language,expected", [("fa", "6 دقیقه"), ("en", "6 min")])
-def test_retry_time_is_rounded_up_only_for_direct_instagram_limit(language, expected):
+@pytest.mark.parametrize("language", ["fa", "en"])
+def test_cached_reel_menu_offers_the_video_without_showing_an_incident(language):
+    async def exercise():
+        status = SimpleNamespace(chat=SimpleNamespace(id=1), message_id=10, edit_text=AsyncMock())
+        error = BackendAPIError(status_code=503, detail={"code": "instagram_rate_limited",
+            "retry_after": 355, "cached_reels": [{"height": 720, "size": 1536, "output_format": None}]})
+        assert await main._instagram_notice(status, error, "metadata",
+            source_url="https://www.instagram.com/reel/Example123/", offer_to=1)
+        body = status.edit_text.await_args.args[0]
+        assert all(term not in body.lower() for term in ("محدود", "ساعت", "instagram", "limited", "hour", "355"))
+        buttons = status.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
+        assert "720p" in buttons[0][0].text
+        main.PENDING_SELECTIONS.pop(buttons[0][0].callback_data.split(":")[1])
     token = ui_language.set(language)
     try:
-        error = BackendAPIError(status_code=503, detail={"code": "instagram_rate_limited", "retry_after": 355})
-        assert expected in main.download_retry_text(error)
-        error.detail["code"] = "instagram_backup_limit"
-        assert main.download_retry_text(error) == main.download_error_text(error)
+        asyncio.run(exercise())
     finally:
         ui_language.reset(token)
 

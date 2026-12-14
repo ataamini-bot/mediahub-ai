@@ -59,6 +59,7 @@ from app.handlers.customers import router as customers_router
 from app.handlers.backups import router as backups_router
 from app.handlers.broadcasts import router as broadcasts_router
 from app.services.broadcast_sender import run_broadcast_sender
+from app.services.instagram_alerts import alerts as instagram_alerts, instagram_code
 from app.handlers.credit import router as credit_router
 from app.handlers.coupons import router as coupons_router
 from app.handlers.affiliates import router as affiliates_router
@@ -296,7 +297,9 @@ class DownloadMessageFilter(
 
 
 def download_error_text(exc: Exception) -> str:
-    code = exc.detail.get("code") if isinstance(exc, BackendAPIError) and isinstance(exc.detail, dict) else str(exc)
+    code = instagram_code(exc)
+    if code is None:
+        code = exc.detail.get("code") if isinstance(exc, BackendAPIError) and isinstance(exc.detail, dict) else str(exc)
     if code in {"instagram_rate_limited", "download_queue_full", "telegram_cached_file_expired",
                 "instagram_backup_pending", "instagram_backup_limit", "instagram_backup_unavailable"}:
         from app.tool_texts import tool_text
@@ -361,14 +364,23 @@ def download_error_text(exc: Exception) -> str:
     return str(exc.detail.get("message") or exc)[:1000]
 
 
-def download_retry_text(exc: Exception) -> str:
-    text = download_error_text(exc)
-    if isinstance(exc, BackendAPIError) and isinstance(exc.detail, dict):
-        seconds = exc.detail.get("retry_after")
-        if exc.detail.get("code") == "instagram_rate_limited" and type(seconds) is int and seconds > 0:
-            from app.tool_texts import tool_text
-            text += "\n\n" + tool_text("reel_retry_time", minutes=(seconds + 59) // 60)
-    return text
+async def _instagram_notice(message, exc, stage, *, source_url=None, job_id=None,
+                            offer_to=None, edit=True):
+    code = instagram_code(exc, source_url)
+    if not code:
+        return False
+    from app.tool_texts import tool_text
+    detail = getattr(exc, "detail", None)
+    delay = detail.get("retry_after") if isinstance(detail, dict) else None
+    instagram_alerts.report(code, stage, retry_after=delay, job_id=job_id)
+    if offer_to is not None and await _offer_cached_reel(message, source_url, offer_to, exc):
+        return True
+    copy = tool_text("error_" + code)
+    if edit:
+        await safe_edit_message(message, html.escape(copy), reply_markup=None)
+    else:
+        await message.answer(copy, parse_mode=None)
+    return True
 
 
 def download_error_markup(exc: Exception):
@@ -3008,6 +3020,9 @@ async def wait_for_download(
                 _tr("خطای نامشخص")
             )
 
+            if await _instagram_notice(message, error, "worker", source_url=job.get("source_url"),
+                                       job_id=job_id):
+                return job
             raise RuntimeError(
                 error
             )
@@ -3602,6 +3617,7 @@ async def download_more_callback(callback: CallbackQuery) -> None:
         )
         return
     output, job_id = match[1], int(match[2])
+    source_url = None
     await callback.answer("Loading…" if ui_language.get() == "en" else "در حال دریافت…")
     try:
         original = await get_download_job(job_id, telegram_id=callback.from_user.id)
@@ -3623,6 +3639,8 @@ async def download_more_callback(callback: CallbackQuery) -> None:
         else:
             await _open_source_picker(callback.message, selection, token, output)
     except Exception as exc:
+        if await _instagram_notice(callback.message, exc, "metadata", source_url=source_url, edit=False):
+            return
         print(f"Completed-media action failed: {type(exc).__name__}: {exc}")
         await callback.message.answer(
             "❌ This media could not be loaded. Try again or send its link again."
@@ -3706,6 +3724,7 @@ async def download_again_callback(callback: CallbackQuery) -> None:
                               "این درخواست در حال انجام است.", show_alert=True)
         return
     REPEAT_DOWNLOADS.add(key)
+    source_url = status_message = None
     try:
         original = await get_download_job(original_job_id, telegram_id=callback.from_user.id)
         if original.get("status") != "completed":
@@ -3765,6 +3784,9 @@ async def download_again_callback(callback: CallbackQuery) -> None:
             except Exception as exc:
                 print(f"Redownload status cleanup failed: {type(exc).__name__}")
     except Exception as exc:
+        if await _instagram_notice(status_message or callback.message, exc, "admission",
+                                   source_url=source_url, edit=status_message is not None):
+            return
         print(f"Redownload failed: {type(exc).__name__}")
         await callback.message.answer(
             ("❌ The download could not be started again.\n\n" if english else "❌ دانلود مجدد شروع نشد.\n\n")
@@ -4201,6 +4223,8 @@ async def media_entry_callback(
 
         except Exception as exc:
 
+            if await _instagram_notice(message, exc, "admission", source_url=source_url):
+                return
             print(
                 "Image download callback error: "
                 f"{type(exc).__name__}: "
@@ -4309,6 +4333,8 @@ async def media_entry_callback(
 
     except Exception as exc:
 
+        if await _instagram_notice(message, exc, "metadata", source_url=source_url):
+            return
         print(
             "Media entry error: "
             f"{type(exc).__name__}: "
@@ -4661,6 +4687,8 @@ async def _selection_media_info(
 
     except Exception as exc:
 
+        if not result and instagram_code(exc, source_url):
+            raise
         print(
             "Could not refresh media metadata: "
             f"{type(exc).__name__}: {exc}"
@@ -4817,6 +4845,9 @@ async def _media_selection_action(callback: CallbackQuery, output: str) -> None:
             text += "\n" + html.escape(str(selection.get("source_url") or "")[:2048])
             await callback.message.answer(text, parse_mode="HTML")
     except Exception as exc:
+        if await _instagram_notice(callback.message, exc, "metadata",
+                                   source_url=selection.get("source_url"), edit=False):
+            return
         print(f"Media action failed: {type(exc).__name__}: {exc}")
         await callback.message.answer(
             "❌ This media could not be loaded. Please try again."
@@ -4962,6 +4993,8 @@ async def audio_format_callback(callback: CallbackQuery) -> None:
             reply_markup=None,
         )
     except Exception as exc:
+        if await _instagram_notice(status_message, exc, "admission", source_url=source_url):
+            return
         await safe_edit_message(
             status_message,
             (
@@ -5261,6 +5294,8 @@ async def _deliver_selected_video(callback, selection, output_format, *, cache_o
 
     except Exception as exc:
 
+        if await _instagram_notice(status_message, exc, "admission", source_url=source_url):
+            return
         print(
             "Download error: "
             f"{type(exc).__name__}: "
@@ -5273,7 +5308,7 @@ async def _deliver_selected_video(callback, selection, output_format, *, cache_o
             )[:1000]
         )
 
-        error_text = download_retry_text(exc)
+        error_text = download_error_text(exc)
 
         if (
             is_youtube_url(
@@ -5405,6 +5440,7 @@ async def download_handler(
         )
     )
 
+    stage = "metadata"
     try:
 
         media_info = (
@@ -5544,6 +5580,7 @@ async def download_handler(
                 ),
             )
 
+            stage = "admission"
             job = (
                 await create_download_job(
                     source_url=source_url,
@@ -5730,20 +5767,16 @@ async def download_handler(
 
     except Exception as exc:
 
+        if await _instagram_notice(status_message, exc, stage, source_url=source_url,
+                                   offer_to=message.from_user.id if stage == "metadata" else None):
+            return
         print(
             "Media info error: "
             f"{type(exc).__name__}: "
             f"{exc}"
         )
 
-        if await _offer_cached_reel(status_message, source_url, message.from_user.id, exc):
-            return
-
-        safe_error = (
-            html.escape(
-                download_retry_text(exc)
-            )
-        )
+        safe_error = html.escape(download_error_text(exc))
 
         await safe_edit_message(
             status_message,
@@ -5834,6 +5867,7 @@ async def main():
         # arbitrary ReplyKeyboard button there. Its supported equivalent is
         # the command-menu button: /menu restores the persistent bottom menu
         # after a user has manually collapsed it.
+        instagram_alerts.bind(bot, dp.storage.redis)
         await configure_telegram_menu_button(bot)
 
         broadcast_task = asyncio.create_task(run_broadcast_sender(bot))
@@ -5847,6 +5881,7 @@ async def main():
 
     finally:
 
+        await instagram_alerts.close()
         if broadcast_task is not None:
             broadcast_task.cancel()
             await asyncio.gather(broadcast_task, return_exceptions=True)
