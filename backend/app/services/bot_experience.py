@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -554,6 +554,15 @@ class BotExperienceService:
             "sort_order": order,
             "is_active": bool(data.get("is_active", True)),
         }
+
+    async def sync_support_username(self, telegram_id: int, username: str | None) -> None:
+        # Keep the owner-before-ticket lock order used by creation and reopening.
+        # This change rolls back together with a rejected ticket or reply.
+        await self.session.execute(
+            update(User)
+            .where(User.telegram_id == telegram_id, User.username.is_distinct_from(username))
+            .values(username=username)
+        )
 
     async def create_ticket(
         self,

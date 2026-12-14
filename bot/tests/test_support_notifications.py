@@ -120,3 +120,89 @@ async def test_custom_copy_and_long_emoji_are_safe_plain_text(setup, monkeypatch
     assert text.startswith("درخواست #123:")
     assert len(text.encode("utf-16-le")) <= 3900 * 2
     assert text.endswith("…")
+    assert text.count("نام کاربری: @example") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial", [True, False])
+@pytest.mark.parametrize("username,display", [("User_9", "@User_9"), (None, "—")])
+async def test_sender_in_private_alerts_topic_and_details(setup, monkeypatch, initial, username, display):
+    from app.handlers.experience import _ticket_detail_text
+
+    bot, _ = setup
+    monkeypatch.setattr(delivery, "notification_routes", AsyncMock(return_value={
+        "enabled": True, "chat_id": -100123, "topics": {"support": 42}}))
+    ticket = copy.deepcopy(TICKET)
+    ticket["user"]["username"] = username
+    ticket["status"] = "new" if initial else "in_progress"
+    assert await delivery.send_support_notification(bot, ticket, initial=initial)
+    sent = {call.kwargs["chat_id"]: call.kwargs for call in bot.send_message.await_args_list}
+    assert set(sent) == {101, 102, -100123}
+    assert sent[-100123]["message_thread_id"] == 42
+    for chat_id in (101, -100123):
+        text = sent[chat_id]["text"]
+        assert f"کاربر: 900\nنام کاربری: {display}\nموضوع:" in text
+        assert text.count("نام کاربری:") == 1
+        assert "وضعیت: " + ("جدید" if initial else "در حال بررسی") in text
+    text = sent[102]["text"]
+    assert f"User: 900\nUsername: {display}\nSubject:" in text
+    assert text.count("Username:") == 1
+    assert f"Status: {ticket['status']}\nPlan: Pro" in text
+    assert f"User: <code>900</code>\nUsername: {display}\nSubject:" in _ticket_detail_text(ticket, "en")
+    token = ui_language.set("fa")
+    try:
+        assert f"کاربر: <code>900</code>\nنام کاربری: {display}\nموضوع:" in _ticket_detail_text(ticket, "fa")
+    finally:
+        ui_language.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("custom,expected", [
+    ("User: {telegram_id}\nSubject: {category}", "User: 900\nUsername: @example\nSubject:"),
+    ("ID {telegram_id}\nHandle: @{username}", "ID 900\nHandle: @example"),
+    ("ID {telegram_id}\n🔗 {username}", "ID 900\n🔗 @example"),
+    ("{{username}} ID {telegram_id}", "{username} ID 900\nUsername: @example"),
+])
+async def test_custom_template_inserts_only_missing_username(setup, custom, expected):
+    from app import runtime_config
+
+    bot, _ = setup
+    runtime_config._cache["en"] = (float("inf"), {"tool_texts": {"support_private_new": custom + "\n{body}"}})
+    ticket = copy.deepcopy(TICKET)
+    ticket["recipients"] = [102]
+    ticket["user"]["username"] = "@example"
+    ticket["messages"] = [{"body": "Username: @other {username} <test>"}]
+    assert await delivery.send_support_notification(bot, ticket, initial=True)
+    text = bot.send_message.await_args.kwargs["text"]
+    assert expected in text and text.count("@example") == 1
+    assert "@@example" not in text
+    assert text.endswith("Username: @other {username} <test>")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial,username", [(True, "Fresh_name"), (False, None)])
+async def test_support_uses_current_telegram_sender_even_when_username_is_removed(
+    setup, monkeypatch, initial, username
+):
+    from app.handlers import experience
+    from app.runtime_config import fallback_configuration
+    from app.services import backend
+
+    bot, _ = setup
+    message = SimpleNamespace(
+        from_user=SimpleNamespace(id=900, username=username), bot=bot, answer=AsyncMock(),
+        photo=None, document=None, video=None, voice=None, text="Help", caption=None,
+    )
+    state = SimpleNamespace(clear=AsyncMock(), get_data=AsyncMock(return_value={
+        "support_ticket_id": 123, "support_category": "download"}))
+    monkeypatch.setattr(experience, "_user_and_configuration", AsyncMock(
+        return_value=({"username": "Old_name"}, fallback_configuration("en"))))
+    request = AsyncMock(return_value=TICKET)
+    monkeypatch.setattr(backend, "_payment_request", request)
+    monkeypatch.setattr(experience, "send_support_notification", AsyncMock(return_value=True))
+    handler = experience.receive_support_message if initial else experience.receive_user_ticket_reply
+    await handler(message, state)
+    assert request.await_args.args == ("POST", "/support/tickets" if initial else "/support/tickets/123/reply")
+    payload = request.await_args.kwargs["payload"]
+    assert payload["telegram_id"] == 900 and payload["username"] == username
+    state.clear.assert_awaited_once()

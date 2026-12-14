@@ -135,6 +135,40 @@ async def test_new_ticket_and_user_reply_return_current_private_recipients(recor
         assert admin.telegram_id not in reply["recipients"]
 
 
+async def test_support_sender_updates_and_clears_username_without_changing_ownership(records):
+    from fastapi import HTTPException
+    from app.api.experience import create_support_ticket, user_reply_support_ticket, get_user_support_ticket
+    from app.schemas.experience import SupportTicketCreate, SupportUserReplyCreate
+
+    owner, other = records.users
+    async with AsyncSessionLocal() as session:
+        ticket = await create_support_ticket(SupportTicketCreate(
+            telegram_id=owner.telegram_id, username="User_1", category="download", body="First"), db=session)
+        assert ticket["user"]["username"] == "User_1"
+        ticket_id = ticket["id"]
+
+        async def reply(user, **fields):
+            return await user_reply_support_ticket(ticket_id, SupportUserReplyCreate(
+                telegram_id=user.telegram_id, body="Reply", **fields), db=session)
+
+        assert (await reply(owner, username="User_2"))["user"]["username"] == "User_2"
+        # Older bot versions omit the field. Only explicit null clears the handle.
+        assert (await reply(owner))["user"]["username"] == "User_2"
+        with pytest.raises(HTTPException) as error:
+            await reply(other, username="Wrong_sender")
+        assert error.value.status_code == 404
+        assert await session.scalar(select(User.username).where(User.id == other.id)) is None
+        detail = await get_user_support_ticket(ticket_id, telegram_id=owner.telegram_id, db=session)
+        assert detail["user"]["username"] == "User_2"
+        cleared = await reply(owner, username=None)
+        assert cleared["user"]["username"] is None
+        assert cleared["user"]["telegram_id"] == owner.telegram_id
+
+    async with AsyncSessionLocal() as session:
+        detail = await get_user_support_ticket(ticket_id, telegram_id=owner.telegram_id, db=session)
+        assert detail["user"]["username"] is None
+
+
 async def test_downgrade_waits_and_renewal_preserves_future_purchase(records):
     user = records.users[0]; basic, premium = records.plans
     async with AsyncSessionLocal() as session:

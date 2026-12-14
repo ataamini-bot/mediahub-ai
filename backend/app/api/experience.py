@@ -303,6 +303,8 @@ async def create_support_ticket(
 ) -> dict:
     try:
         service = BotExperienceService(db)
+        if "username" in data.model_fields_set:
+            await service.sync_support_username(data.telegram_id, data.username)
         record = await service.create_ticket(
             telegram_id=data.telegram_id,
             category=data.category,
@@ -366,6 +368,8 @@ async def user_reply_support_ticket(
 ) -> dict:
     try:
         service = BotExperienceService(db)
+        if "username" in data.model_fields_set:
+            await service.sync_support_username(data.telegram_id, data.username)
         record = await service.user_reply_ticket(
             ticket_id=ticket_id,
             telegram_id=data.telegram_id,

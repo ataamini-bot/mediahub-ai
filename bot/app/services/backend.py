@@ -249,6 +249,7 @@ async def delete_required_channel(
 async def create_support_ticket(
     *,
     telegram_id: int,
+    username: str | None,
     category: str,
     body: str | None,
     telegram_file_id: str | None,
@@ -259,6 +260,7 @@ async def create_support_ticket(
         "/support/tickets",
         payload={
             "telegram_id": telegram_id,
+            "username": username,
             "category": category,
             "body": body,
             "telegram_file_id": telegram_file_id,
@@ -304,6 +306,7 @@ async def get_user_support_ticket(*, telegram_id: int, ticket_id: int) -> dict:
 async def user_reply_support_ticket(
     *,
     telegram_id: int,
+    username: str | None,
     ticket_id: int,
     body: str | None,
     telegram_file_id: str | None,
@@ -314,6 +317,7 @@ async def user_reply_support_ticket(
         f"/support/tickets/{ticket_id}/reply",
         payload={
             "telegram_id": telegram_id,
+            "username": username,
             "body": body,
             "telegram_file_id": telegram_file_id,
             "file_type": file_type,

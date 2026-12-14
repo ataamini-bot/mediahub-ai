@@ -113,8 +113,12 @@ class RequiredChannelResponse(BaseModel):
     updated_at: datetime
 
 
-class SupportTicketCreate(BaseModel):
+class SupportSender(BaseModel):
     telegram_id: int = Field(gt=0)
+    username: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9_]+$")
+
+
+class SupportTicketCreate(SupportSender):
     category: SupportCategory
     body: str | None = Field(default=None, max_length=3900)
     telegram_file_id: str | None = Field(default=None, max_length=512)
@@ -132,8 +136,7 @@ class SupportReplyCreate(BaseModel):
     body: str = Field(min_length=1, max_length=3900)
 
 
-class SupportUserReplyCreate(BaseModel):
-    telegram_id: int = Field(gt=0)
+class SupportUserReplyCreate(SupportSender):
     body: str | None = Field(default=None, max_length=3900)
     telegram_file_id: str | None = Field(default=None, max_length=512)
     file_type: SupportFileType | None = None

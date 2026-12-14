@@ -1,12 +1,14 @@
 """Private support alerts and Topic reports for already stored work."""
 import logging
+import re
+from string import Formatter
 
 from aiogram.types import LinkPreviewOptions, ReplyParameters
 
 from app.middleware.interface import ui_language
 from app.runtime_config import runtime_configuration
 from app.services.backend import _payment_request
-from app.tool_texts import tool_text
+from app.tool_texts import TOOL_TEXTS, tool_text, tool_text_template
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +34,50 @@ def _bounded(value, limit):
     return encoded[:(limit - 1) * 2].decode("utf-16-le", errors="ignore") + "…"
 
 
+def support_username(user: dict) -> str:
+    username = str(user.get("username") or "").strip().lstrip("@")
+    return f"@{username}" if re.fullmatch(r"[A-Za-z0-9_]{1,64}", username) else "—"
+
+
+def _support_text(key, language, **values):
+    # Inspect the validated template, never names or message text. Escaped
+    # braces such as {{username}} are literals, not a sender field.
+    template = tool_text_template(key)
+    user_label, username_label, status_label = (
+        ("User", "Username", "Status") if language == "en"
+        else ("کاربر", "نام کاربری", "وضعیت")
+    )
+    if template == TOOL_TEXTS[key][language]:
+        # Give the standard icon-only rows explicit labels in both chat types.
+        template = template.replace("🆔 {telegram_id}", user_label + ": {telegram_id}")
+        template = template.replace("🔗 {username}", username_label + ": {username}")
+        template = template.replace("{category}", "{category}\n" + status_label + ": {status}")
+        return template.format(**values)
+
+    parts = list(Formatter().parse(template))
+    fields = {field for _, field, _, _ in parts}
+    missing = "username" not in fields
+    username_line = f"{username_label}: {values['username']}"
+    user_line = f"{user_label}: {values['telegram_id']}"
+    result = []
+    for literal, field, _, _ in parts:
+        # The value already includes @, even for templates written as @{username}.
+        result.append(literal.removesuffix("@") if field == "username" else literal)
+        if field is None:
+            continue
+        if missing and field == "body" and "telegram_id" not in fields:
+            # Keep the identity ahead of a potentially very long message.
+            result.append(f"\n{user_line}\n{username_line}\n\n")
+            missing = False
+        result.append(values[field])
+        if missing and field == "telegram_id":
+            result.append("\n" + username_line)
+            missing = False
+    if missing:
+        result.append(f"\n{user_line}\n{username_line}")
+    return "".join(result)
+
+
 def _support_card(ticket, *, initial):
     from app.keyboards.experience import SUPPORT_CATEGORY_LABELS
     user = ticket.get("user") or {}
@@ -39,12 +85,17 @@ def _support_card(ticket, *, initial):
     language = "en" if ui_language.get() == "en" else "fa"
     name = " ".join(str(user.get(key) or "") for key in ("first_name", "last_name")).strip()
     category = SUPPORT_CATEGORY_LABELS[language].get(ticket.get("category"), ticket.get("category") or "—")
-    return _bounded(tool_text(
-        "support_private_new" if initial else "support_private_reply",
+    status = ticket.get("status")
+    if language == "fa":
+        status = {"new": "جدید", "in_progress": "در حال بررسی", "waiting_user": "منتظر کاربر",
+                  "answered": "پاسخ‌داده‌شده", "closed": "بسته"}.get(status, status)
+    return _bounded(_support_text(
+        "support_private_new" if initial else "support_private_reply", language,
         ticket_id=_bounded(ticket["id"], 20),
         name=_bounded(name or "—", 120),
         telegram_id=_bounded(user.get("telegram_id") or "—", 32),
-        username=_bounded("@" + user["username"] if user.get("username") else "—", 66),
+        username=support_username(user),
+        status=_bounded(status or "—", 60),
         category=_bounded(category, 60),
         plan=_bounded(ticket.get("plan_name") or ("Free" if language == "en" else "رایگان"), 100),
         body=_bounded(latest.get("body") or tool_text("support_attachment_only"), 2000),

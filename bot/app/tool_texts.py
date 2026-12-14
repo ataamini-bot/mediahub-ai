@@ -25,7 +25,8 @@ def validate_tool_text(key, value):
     return value if entry.get("scope") == "common" else value.strip()
 
 
-def tool_text(key, **values):
+def tool_text_template(key):
+    """Select and validate the localized template before substituting any user data."""
     import html
     from app.middleware.interface import ui_language
     from app.runtime_config import cached_configuration
@@ -39,7 +40,11 @@ def tool_text(key, **values):
     # Custom copy is plain text. Defaults alone may include built-in HTML.
     if entry["html"] and template != entry[language]:
         template = html.escape(template)
-    return template.format(**values)
+    return template
+
+
+def tool_text(key, **values):
+    return tool_text_template(key).format(**values)
 
 
 SOURCE_KEYS = {entry["source"]: key for key, entry in TOOL_TEXTS.items() if "source" in entry}
