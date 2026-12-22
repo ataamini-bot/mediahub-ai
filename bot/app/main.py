@@ -111,6 +111,7 @@ from app.runtime_config import (
     all_runtime_configurations,
 )
 
+from app.utils.download_notice import log_download_issue, source_notice, verification_required
 from app.utils.formatting import (
     format_file_size,
     normalize_quality_label,
@@ -296,20 +297,27 @@ class DownloadMessageFilter(
         return True
 
 
-def download_error_text(exc: Exception) -> str:
+def download_error_text(exc: Exception, *, formatted: bool = False, stage: str = "action") -> str:
+    reason = _public_download_reason(exc)
+    if reason is not None:
+        return html.escape(reason) if formatted else reason
+    return source_notice(exc, ui_language.get(), formatted=formatted, stage=stage)
+
+
+def _public_download_reason(exc: Exception) -> str | None:
+    detail = exc.detail if isinstance(exc, BackendAPIError) else None
     code = instagram_code(exc)
     if code is None:
-        code = exc.detail.get("code") if isinstance(exc, BackendAPIError) and isinstance(exc.detail, dict) else str(exc)
+        code = str(detail.get("code") or "") if isinstance(detail, dict) else str(exc)
     if code in {"instagram_rate_limited", "download_queue_full", "telegram_cached_file_expired",
                 "instagram_backup_pending", "instagram_backup_limit", "instagram_backup_unavailable"}:
         from app.tool_texts import tool_text
         return tool_text("error_" + code)
-    if not isinstance(exc, BackendAPIError) or not isinstance(exc.detail, dict):
-        return str(exc)[:1000]
+    if not isinstance(detail, dict):
+        return None
 
-    code = str(exc.detail.get("code") or "")
     plan_name = str(exc.detail.get("plan_name") or _tr("پلن فعلی"))
-    from app.middleware.interface import ui_language
+
     if ui_language.get() == "en" and any("\u0600" <= ch <= "\u06ff" for ch in plan_name):
         plan_name = "your current plan"
     if plan_name.strip().lower() == "free":
@@ -361,7 +369,18 @@ def download_error_text(exc: Exception) -> str:
             return _tr("🛠 ربات موقتاً در حالت تعمیرات است؛ کمی بعد تلاش کنید.")
         return _tr("⏸ دریافت دانلود جدید موقتاً غیرفعال است.")
 
-    return str(exc.detail.get("message") or exc)[:1000]
+    return None
+
+
+async def _show_download_problem(message, exc, stage, *, source_url=None, offer_to=None, edit=True):
+    if await _instagram_notice(message, exc, stage, source_url=source_url, offer_to=offer_to, edit=edit):
+        return
+    text = download_error_text(exc, formatted=True, stage=stage)
+    markup = download_error_markup(exc)
+    if edit:
+        await safe_edit_message(message, text, reply_markup=markup)
+    else:
+        await message.answer(text, parse_mode="HTML", reply_markup=markup)
 
 
 async def _instagram_notice(message, exc, stage, *, source_url=None, job_id=None,
@@ -2792,12 +2811,9 @@ async def wait_for_download(
 
         except Exception as exc:
 
-            print(
-                "Failed to get job "
-                f"{job_id}: "
-                f"{type(exc).__name__}: "
-                f"{exc}"
-            )
+            if verification_required(exc):
+                raise
+            log_download_issue(exc, "poll")
 
             await asyncio.sleep(
                 POLL_INTERVAL
@@ -3023,9 +3039,13 @@ async def wait_for_download(
             if await _instagram_notice(message, error, "worker", source_url=job.get("source_url"),
                                        job_id=job_id):
                 return job
-            raise RuntimeError(
-                error
-            )
+            failure = RuntimeError(error)
+            if verification_required(error):
+                await safe_edit_message(
+                    message, download_error_text(failure, formatted=True, stage="worker"), reply_markup=None,
+                )
+                return job
+            raise failure
 
         await asyncio.sleep(
             POLL_INTERVAL
@@ -3330,7 +3350,7 @@ async def download_pause_callback(
     except Exception as exc:
 
         await callback.answer(
-            f"❌ {download_error_text(exc)[:150]}",
+            download_error_text(exc)[:180],
             show_alert=True,
         )
 
@@ -3416,7 +3436,7 @@ async def download_resume_callback(
     except Exception as exc:
 
         await callback.answer(
-            f"❌ {download_error_text(exc)[:150]}",
+            download_error_text(exc)[:180],
             show_alert=True,
         )
 
@@ -3515,7 +3535,7 @@ async def download_cancel_callback(
     except Exception as exc:
 
         await callback.answer(
-            f"❌ {download_error_text(exc)[:150]}",
+            download_error_text(exc)[:180],
             show_alert=True,
         )
 
@@ -3545,12 +3565,7 @@ async def _download_actions_allowed(callback: CallbackQuery) -> bool:
             )
         return True
     except Exception as exc:
-        await callback.message.answer(
-            html.escape(download_error_text(exc)) if isinstance(exc, BackendAPIError) else (
-                "❌ Access could not be checked. Please try again."
-                if ui_language.get() == "en" else "❌ بررسی دسترسی انجام نشد؛ دوباره تلاش کنید."
-            ), parse_mode="HTML", reply_markup=download_error_markup(exc),
-        )
+        await _show_download_problem(callback.message, exc, "access", edit=False)
         return False
 
 
@@ -3639,13 +3654,7 @@ async def download_more_callback(callback: CallbackQuery) -> None:
         else:
             await _open_source_picker(callback.message, selection, token, output)
     except Exception as exc:
-        if await _instagram_notice(callback.message, exc, "metadata", source_url=source_url, edit=False):
-            return
-        print(f"Completed-media action failed: {type(exc).__name__}: {exc}")
-        await callback.message.answer(
-            "❌ This media could not be loaded. Try again or send its link again."
-            if ui_language.get() == "en" else "❌ دریافت این رسانه انجام نشد؛ دوباره تلاش کنید یا لینک را دوباره بفرستید."
-        )
+        await _show_download_problem(callback.message, exc, "metadata", source_url=source_url, edit=False)
 
 
 @dp.callback_query(F.data.startswith("download_details:"))
@@ -3684,7 +3693,7 @@ async def download_details_callback(
     except Exception as exc:
 
         await callback.answer(
-            f"❌ {download_error_text(exc)[:150]}",
+            download_error_text(exc)[:180],
             show_alert=True,
         )
         return
@@ -3755,6 +3764,9 @@ async def download_again_callback(callback: CallbackQuery) -> None:
             if isinstance(refreshed, dict):
                 media_info = refreshed
         except Exception as exc:
+            if verification_required(exc):
+                await _show_download_problem(callback.message, exc, "metadata", source_url=source_url, edit=False)
+                return
             print(f"Could not refresh redownload metadata: {type(exc).__name__}")
         quality = str(original.get("quality") or (
             f"audio/{str(original.get('output_format') or '').upper()}" if media_type == "audio"
@@ -3784,14 +3796,8 @@ async def download_again_callback(callback: CallbackQuery) -> None:
             except Exception as exc:
                 print(f"Redownload status cleanup failed: {type(exc).__name__}")
     except Exception as exc:
-        if await _instagram_notice(status_message or callback.message, exc, "admission",
-                                   source_url=source_url, edit=status_message is not None):
-            return
-        print(f"Redownload failed: {type(exc).__name__}")
-        await callback.message.answer(
-            ("❌ The download could not be started again.\n\n" if english else "❌ دانلود مجدد شروع نشد.\n\n")
-            + html.escape(download_error_text(exc)[:800]), parse_mode="HTML",
-        )
+        await _show_download_problem(status_message or callback.message, exc, "admission",
+                                     source_url=source_url, edit=status_message is not None)
     finally:
         REPEAT_DOWNLOADS.discard(key)
 
@@ -4222,22 +4228,7 @@ async def media_entry_callback(
             )
 
         except Exception as exc:
-
-            if await _instagram_notice(message, exc, "admission", source_url=source_url):
-                return
-            print(
-                "Image download callback error: "
-                f"{type(exc).__name__}: "
-                f"{exc}"
-            )
-
-            await safe_edit_message(
-                message,
-                (
-                    f"{_tr('❌ <b>دانلود عکس با خطا مواجه شد</b>\n\n⚠️ خطا:\n<code>')}{html.escape(download_error_text(exc))}</code>"
-                ),
-                reply_markup=download_error_markup(exc),
-            )
+            await _show_download_problem(message, exc, "admission", source_url=source_url)
 
         return
 
@@ -4332,22 +4323,7 @@ async def media_entry_callback(
         )
 
     except Exception as exc:
-
-        if await _instagram_notice(message, exc, "metadata", source_url=source_url):
-            return
-        print(
-            "Media entry error: "
-            f"{type(exc).__name__}: "
-            f"{exc}"
-        )
-
-        await safe_edit_message(
-            message,
-            (
-                f"{_tr('❌ <b>دریافت اطلاعات رسانه ناموفق بود</b>\n\n⚠️ خطا:\n<code>')}{html.escape(str(exc)[:1000])}</code>"
-            ),
-            reply_markup=None,
-        )
+        await _show_download_problem(message, exc, "metadata", source_url=source_url)
 
 
 # ============================================================
@@ -4686,13 +4662,10 @@ async def _selection_media_info(
         )
 
     except Exception as exc:
-
-        if not result and instagram_code(exc, source_url):
+        if not result:
             raise
-        print(
-            "Could not refresh media metadata: "
-            f"{type(exc).__name__}: {exc}"
-        )
+        # A failed optional refresh must not discard an existing preview.
+        log_download_issue(exc, "refresh")
         return result
 
     if isinstance(
@@ -4845,14 +4818,8 @@ async def _media_selection_action(callback: CallbackQuery, output: str) -> None:
             text += "\n" + html.escape(str(selection.get("source_url") or "")[:2048])
             await callback.message.answer(text, parse_mode="HTML")
     except Exception as exc:
-        if await _instagram_notice(callback.message, exc, "metadata",
-                                   source_url=selection.get("source_url"), edit=False):
-            return
-        print(f"Media action failed: {type(exc).__name__}: {exc}")
-        await callback.message.answer(
-            "❌ This media could not be loaded. Please try again."
-            if ui_language.get() == "en" else "❌ دریافت این رسانه انجام نشد؛ دوباره تلاش کنید."
-        )
+        await _show_download_problem(callback.message, exc, "metadata",
+                                     source_url=selection.get("source_url"), edit=False)
 
 
 @dp.callback_query(F.data.startswith("media:cover:"))
@@ -4993,17 +4960,7 @@ async def audio_format_callback(callback: CallbackQuery) -> None:
             reply_markup=None,
         )
     except Exception as exc:
-        if await _instagram_notice(status_message, exc, "admission", source_url=source_url):
-            return
-        await safe_edit_message(
-            status_message,
-            (
-                "❌ <b>Audio extraction failed</b>\n\n"
-                if language == "en"
-                else "❌ <b>استخراج صدا انجام نشد</b>\n\n"
-            ) + html.escape(download_error_text(exc)[:1000]),
-            reply_markup=download_error_markup(exc),
-        )
+        await _show_download_problem(status_message, exc, "admission", source_url=source_url)
 
 async def _switch_video_picker(
     callback: CallbackQuery, token: str, selection: dict, *, height: int | None,
@@ -5293,31 +5250,8 @@ async def _deliver_selected_video(callback, selection, output_format, *, cache_o
         )
 
     except Exception as exc:
-
-        if await _instagram_notice(status_message, exc, "admission", source_url=source_url):
-            return
-        print(
-            "Download error: "
-            f"{type(exc).__name__}: "
-            f"{exc}"
-        )
-
-        raw_error_text = (
-            str(
-                exc
-            )[:1000]
-        )
-
-        error_text = download_error_text(exc)
-
-        if (
-            is_youtube_url(
-                source_url
-            )
-            and height > 360
-            and "403"
-            in raw_error_text
-        ):
+        if (is_youtube_url(source_url) and height > 360 and not verification_required(exc)
+                and re.search(r"\b403\b", str(exc)[:1000])):
 
             fallback_options = [
                 (
@@ -5349,30 +5283,12 @@ async def _deliver_selected_video(callback, selection, output_format, *, cache_o
             )
 
             await safe_edit_message(
-                status_message,
-                (
-                    f"{_tr('❌ <b>کیفیت ')}{quality}{_tr(' فعلاً از YouTube قابل دریافت نیست</b>\n\n✅ کیفیت <code>360p</code> در دسترس است.')}"
-                ),
-                reply_markup=(
-                    fallback_keyboard
-                ),
+                status_message, download_error_text(exc, formatted=True, stage="quality"),
+                reply_markup=fallback_keyboard,
             )
-
             return
 
-        safe_error = (
-            html.escape(
-                error_text
-            )
-        )
-
-        await safe_edit_message(
-            status_message,
-            (
-                f"{_tr('❌ <b>دانلود انجام نشد</b>\n\n⚠️ خطا:\n<code>')}{safe_error}</code>"
-            ),
-            reply_markup=None,
-        )
+        await _show_download_problem(status_message, exc, "admission", source_url=source_url)
 
 
 # ============================================================
@@ -5425,8 +5341,8 @@ async def download_handler(
                 configuration=configuration,
             ):
                 return
-    except BackendAPIError as exc:
-        await message.answer(download_error_text(exc), reply_markup=download_error_markup(exc))
+    except Exception as exc:
+        await _show_download_problem(message, exc, "access", edit=False)
         return
 
     status_message = (
@@ -5766,24 +5682,9 @@ async def download_handler(
         )
 
     except Exception as exc:
-
-        if await _instagram_notice(status_message, exc, stage, source_url=source_url,
-                                   offer_to=message.from_user.id if stage == "metadata" else None):
-            return
-        print(
-            "Media info error: "
-            f"{type(exc).__name__}: "
-            f"{exc}"
-        )
-
-        safe_error = html.escape(download_error_text(exc))
-
-        await safe_edit_message(
-            status_message,
-            (
-                f"{_tr('❌ <b>نتوانستم اطلاعات ویدئو را دریافت کنم</b>\n\n⚠️ خطا:\n<code>')}{safe_error}</code>"
-            ),
-            reply_markup=download_error_markup(exc),
+        await _show_download_problem(
+            status_message, exc, stage, source_url=source_url,
+            offer_to=message.from_user.id if stage == "metadata" else None,
         )
 
 

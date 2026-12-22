@@ -32,6 +32,7 @@ from app.services.backend import (
     register_telegram_user,
 )
 from app.state.conversion import ConversionStates
+from app.utils.download_notice import source_notice, verification_required
 from app.utils.media_conversion import (
     SUPPORTED_FORMATS,
     available_output_formats,
@@ -532,15 +533,10 @@ async def receive_conversion_media(message: Message, state: FSMContext) -> None:
                 configuration=configuration,
             ):
                 return
-    except BackendAPIError as exc:
-        await message.answer(str(exc.detail)[:1000])
-        return
-    except Exception:
-        await message.answer(
-            "Could not prepare the conversion. Try again later."
-            if language == "en"
-            else "آماده‌سازی تبدیل انجام نشد؛ کمی بعد دوباره تلاش کنید."
-        )
+    except Exception as exc:
+        download_error_text = _download_runtime_function("download_error_text")
+        download_error_markup = _download_runtime_function("download_error_markup")
+        await message.answer(download_error_text(exc), parse_mode=None, reply_markup=download_error_markup(exc))
         return
 
     incoming_dir = DOWNLOAD_DIR / "incoming"
@@ -610,23 +606,20 @@ async def receive_conversion_media(message: Message, state: FSMContext) -> None:
             input_path.unlink(missing_ok=True)
         except OSError:
             pass
-        await message.answer(str(exc) if language == "en" else "این فایل قابل تبدیل نیست.")
+        if verification_required(exc):
+            await message.answer(source_notice(exc, language, stage="upload"))
+        elif str(exc) == "The uploaded file exceeds the 1900 MB limit":
+            await message.answer("This file is larger than the 1900 MB limit."
+                                 if language == "en" else "حجم فایل بیشتر از سقف ۱۹۰۰ مگابایت است.")
+        else:
+            await message.answer("Please send a readable audio or video file."
+                                 if language == "en" else "این فایل قابل تبدیل نیست.")
     except Exception as exc:
-        logger.exception(
-            "Conversion upload could not be read: user=%s file_id=%s name=%s",
-            message.from_user.id,
-            getattr(item, "file_id", ""),
-            original_name,
-        )
         try:
             input_path.unlink(missing_ok=True)
         except OSError:
             pass
-        await message.answer(
-            "Could not read this media file."
-            if language == "en"
-            else "خواندن این فایل رسانه‌ای انجام نشد."
-        )
+        await message.answer(source_notice(exc, language, stage="upload"))
 
 
 @router.callback_query(ConversionStates.choosing_format, F.data.startswith("convert:format:"))
@@ -716,9 +709,7 @@ async def choose_conversion_format(callback: CallbackQuery, state: FSMContext) -
         download_error_text = _download_runtime_function("download_error_text")
 
         await status_message.edit_text(
-            "❌ Conversion failed.\n\n" + html.escape(download_error_text(exc))
-            if language == "en"
-            else "❌ تبدیل انجام نشد.\n\n" + html.escape(download_error_text(exc)),
+            html.escape(download_error_text(exc)),
             parse_mode="HTML",
             reply_markup=download_error_markup(exc),
         )
@@ -731,11 +722,10 @@ async def choose_conversion_format(callback: CallbackQuery, state: FSMContext) -
             except OSError:
                 pass
     except Exception as exc:
+        download_error_text = _download_runtime_function("download_error_text")
         await status_message.edit_text(
-            (
-                "❌ Conversion failed.\n\n" if language == "en" else "❌ تبدیل انجام نشد.\n\n"
-            ) + html.escape(str(exc)[:1000]),
-            parse_mode="HTML",
+            html.escape(download_error_text(exc)),
+            parse_mode="HTML", reply_markup=None,
         )
         # If the job was never accepted by Backend, remove the staged file.
         # Once queued, the Worker owns cleanup so a transient Bot polling

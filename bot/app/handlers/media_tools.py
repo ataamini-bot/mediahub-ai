@@ -21,6 +21,7 @@ from app.services.instagram_alerts import alerts as instagram_alerts, instagram_
 from app.services.backend import BackendAPIError, _payment_request, get_download_entitlement, register_telegram_user
 from app.music_presentation import recovery_keyboard, update_music_card
 from app.navigation import MediaFormInputFilter
+from app.utils.download_notice import source_notice, verification_required
 
 router = Router(name="media_tools")
 router.message.filter(F.chat.type == "private")
@@ -78,11 +79,15 @@ def cleanup_tool_state(data):
 
 
 def friendly_error(code):
+    if verification_required(code):
+        return source_notice(code, ui_language.get(), stage="music")
     key = "error_" + str(code)
     return text(key if key in TOOL_TEXTS else "error_tool_failed")
 
 
 def error_code(exc):
+    if verification_required(exc):
+        return "youtube_human_check"
     return exc.detail.get("code") if isinstance(exc.detail, dict) else "tool_failed"
 
 
@@ -498,6 +503,9 @@ async def run_track_download(message, telegram_id, request_id, index, output_for
             await send_downloaded_file(
                 message=status_message, status_message=status_message, job=completed, media_info=info)
     except BackendAPIError as exc:
+        if stage == "download" and verification_required(exc):
+            await _show_music_notice(message, status_message, exc)
+            return
         code = error_code(exc) or "tool_failed"
         if code in {"weekly_download_limit_reached", "daily_download_limit_reached", "concurrent_download_limit_reached",
                     "download_file_size_limit_exceeded", "download_user_blocked", "download_plan_unavailable"}:
@@ -514,6 +522,9 @@ async def run_track_download(message, telegram_id, request_id, index, output_for
     except Exception as exc:
         # Worker errors used to escape this callback, leaving the user waiting
         # forever. Do not expose upstream URLs, tokens or response bodies.
+        if stage == "download" and verification_required(exc):
+            await _show_music_notice(message, status_message, exc)
+            return
         logger.warning("Music download failed: request=%s, job=%s, stage=%s, error=%s",
                        request_id, job_id, stage, type(exc).__name__)
         if stage == "delivery":
@@ -538,6 +549,14 @@ async def run_track_download(message, telegram_id, request_id, index, output_for
             await message.answer("❌ " + body, reply_markup=keyboard(buttons))
     finally:
         _song_downloads_in_progress.discard(key)
+
+
+async def _show_music_notice(message, status_message, exc):
+    body = source_notice(exc, ui_language.get(), formatted=True, stage="music")
+    if status_message is None:
+        await message.answer(body, parse_mode="HTML")
+    else:
+        await update_music_card(status_message, body)
 
 
 @router.callback_query(F.data.startswith("tool:cancel:"))
