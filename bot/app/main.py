@@ -34,6 +34,7 @@ from app.keyboards.quality import (
     build_quality_keyboard,
 )
 
+from app.utils.download_notice import log_download_issue, source_notice, verification_required
 from app.utils.formatting import (
     format_file_size,
     normalize_quality_label,
@@ -1974,12 +1975,9 @@ async def wait_for_download(
 
         except Exception as exc:
 
-            print(
-                "Failed to get job "
-                f"{job_id}: "
-                f"{type(exc).__name__}: "
-                f"{exc}"
-            )
+            if verification_required(exc):
+                raise
+            log_download_issue(exc, "poll")
 
             await asyncio.sleep(
                 POLL_INTERVAL
@@ -2525,7 +2523,7 @@ async def download_pause_callback(
     except Exception as exc:
 
         await callback.answer(
-            f"❌ {str(exc)[:150]}",
+            source_notice(exc, "fa")[:180],
             show_alert=True,
         )
 
@@ -2645,7 +2643,7 @@ async def download_resume_callback(
     except Exception as exc:
 
         await callback.answer(
-            f"❌ {str(exc)[:150]}",
+            source_notice(exc, "fa")[:180],
             show_alert=True,
         )
 
@@ -2752,7 +2750,7 @@ async def download_cancel_callback(
     except Exception as exc:
 
         await callback.answer(
-            f"❌ {str(exc)[:150]}",
+            source_notice(exc, "fa")[:180],
             show_alert=True,
         )
 
@@ -3178,24 +3176,7 @@ async def media_entry_callback(
             )
 
         except Exception as exc:
-
-            print(
-                "Image download callback error: "
-                f"{type(exc).__name__}: "
-                f"{exc}"
-            )
-
-            await safe_edit_message(
-                message,
-                (
-                    "❌ <b>دانلود عکس با خطا مواجه شد</b>\n\n"
-                    "⚠️ خطا:\n"
-                    f"<code>"
-                    f"{html.escape(str(exc)[:1000])}"
-                    f"</code>"
-                ),
-                reply_markup=None,
-            )
+            await safe_edit_message(message, source_notice(exc, "fa", formatted=True, stage="image"))
 
         return
 
@@ -3288,24 +3269,7 @@ async def media_entry_callback(
         )
 
     except Exception as exc:
-
-        print(
-            "Media entry error: "
-            f"{type(exc).__name__}: "
-            f"{exc}"
-        )
-
-        await safe_edit_message(
-            message,
-            (
-                "❌ <b>دریافت اطلاعات رسانه ناموفق بود</b>\n\n"
-                "⚠️ خطا:\n"
-                f"<code>"
-                f"{html.escape(str(exc)[:1000])}"
-                f"</code>"
-            ),
-            reply_markup=None,
-        )
+        await safe_edit_message(message, source_notice(exc, "fa", formatted=True, stage="metadata"))
 
 
 # ============================================================
@@ -3664,28 +3628,9 @@ async def quality_callback(
         )
 
     except Exception as exc:
-
-        print(
-            "Download error: "
-            f"{type(exc).__name__}: "
-            f"{exc}"
-        )
-
-        error_text = (
-            str(
-                exc
-            )[:1000]
-        )
-
-        if (
-            is_youtube_url(
-                source_url
-            )
-            and height > 360
-            and "403"
-            in error_text
-        ):
-
+        keyboard = None
+        if (is_youtube_url(source_url) and height > 360 and not verification_required(exc)
+                and re.search(r"\b403\b", str(exc)[:1000])):
             fallback_options = [
                 (
                     360,
@@ -3702,7 +3647,7 @@ async def quality_callback(
                 )
             )
 
-            fallback_keyboard = (
+            keyboard = (
                 InlineKeyboardMarkup(
                     inline_keyboard=[
                         [
@@ -3721,43 +3666,9 @@ async def quality_callback(
                 )
             )
 
-            await safe_edit_message(
-                status_message,
-                (
-                    f"❌ <b>کیفیت "
-                    f"{quality} "
-                    "فعلاً از YouTube "
-                    "قابل دریافت نیست</b>\n\n"
-
-                    "✅ کیفیت "
-                    "<code>360p</code> "
-                    "در دسترس است."
-                ),
-                reply_markup=(
-                    fallback_keyboard
-                ),
-            )
-
-            return
-
-        safe_error = (
-            html.escape(
-                error_text
-            )
-        )
-
         await safe_edit_message(
-            status_message,
-            (
-                "❌ <b>دانلود انجام نشد</b>\n\n"
-
-                "⚠️ خطا:\n"
-
-                f"<code>"
-                f"{safe_error}"
-                f"</code>"
-            ),
-            reply_markup=None,
+            status_message, source_notice(exc, "fa", formatted=True, stage="download"),
+            reply_markup=keyboard,
         )
 
 
@@ -4131,33 +4042,7 @@ async def download_handler(
         )
 
     except Exception as exc:
-
-        print(
-            "Media info error: "
-            f"{type(exc).__name__}: "
-            f"{exc}"
-        )
-
-        safe_error = (
-            html.escape(
-                str(
-                    exc
-                )[:1000]
-            )
-        )
-
-        await safe_edit_message(
-            status_message,
-            (
-                "❌ <b>نتوانستم اطلاعات ویدئو را دریافت کنم</b>\n\n"
-
-                "⚠️ خطا:\n"
-
-                f"<code>"
-                f"{safe_error}"
-                f"</code>"
-            ),
-        )
+        await safe_edit_message(status_message, source_notice(exc, "fa", formatted=True, stage="metadata"))
 
 
 # ============================================================
