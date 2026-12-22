@@ -160,6 +160,83 @@ class ProbeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "SHORT_READ"):
                 probe.mux(out)
 
+    def test_sabr_diagnostics_are_redacted_and_distinct(self):
+        for state in ("PENDING", "REQUIRED", "UNKNOWN"):
+            tag = f"SABR_STATUS={state} PENDING_SEEN=1"
+            log = f"MH:INFO\nMH:DOWNLOAD\nMH:{tag}\nMH:{tag} token=secret\n"
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                probe.js_progress(log)
+            self.assertNotIn("secret", out.getvalue())
+            summary, code = probe.result(process(out.getvalue() + f"MH:ERROR=VERIFICATION_{state}\n", 1))
+            self.assertEqual(code, "VERIFICATION_" + state)
+            self.assertIn(tag, summary)
+            self.assertIn("CHECK=SKIP", summary)
+        self.assertEqual(probe.reason("Stream protection attestation pending"), "VERIFICATION_PENDING")
+
+
+@unittest.skipUnless(shutil.which("node"), "requires Node for the offline stream state tests")
+class SabrStatusTests(unittest.TestCase):
+    def observe(self, updates, outcome="end"):
+        start = probe.YTJS.index("async function observeSabr(")
+        end = probe.YTJS.index("async function saveSabr(", start)
+        source = probe.YTJS[start:end] + """
+const [updates, outcome] = JSON.parse(process.argv[1]);
+let callback, reads = 0, aborts = 0, result = "COMPLETE";
+const stream = {
+  on(event, handler) {
+    if (event !== "streamProtectionStatusUpdate") throw Error("wrong listener");
+    callback = handler;
+  },
+  async abort() { aborts++; }
+};
+try {
+  await observeSabr(stream, async () => {
+    reads++;
+    for (const status of updates) {
+      await Promise.resolve();
+      callback({status});
+    }
+    if (outcome === "hang") await new Promise(() => {});
+    if (outcome === "http") throw Error("HTTP 429");
+  }, 20);
+} catch (e) { result = e.message; }
+console.log(JSON.stringify({reads, aborts, result}));
+"""
+        output = subprocess.check_output([
+            "node", "--input-type=module", "-e", source, json.dumps([updates, outcome])
+        ], timeout=4, text=True)
+        status, summary = output.splitlines()
+        data = json.loads(summary)
+        self.assertEqual(data["reads"], 1)
+        self.assertEqual(data["aborts"], int(data["result"] != "COMPLETE"))
+        self.assertTrue(probe.SABR_STATUS.fullmatch(status[3:]))
+        return status[3:], data["result"]
+
+    def test_pending_can_resolve_on_the_same_stream(self):
+        self.assertEqual(self.observe([2, 2, 1]), ("SABR_STATUS=OK PENDING_SEEN=1", "COMPLETE"))
+
+    def test_explicit_refusal_is_terminal(self):
+        for updates in ([3], [2, 3], [2, 1, 3, 1]):
+            status, result = self.observe(updates, "hang")
+            self.assertIn("SABR_STATUS=REQUIRED", status)
+            self.assertEqual(result, "VERIFICATION_REQUIRED")
+
+    def test_pending_at_eof_or_deadline_is_never_success(self):
+        for mode in ("end", "hang"):
+            self.assertEqual(self.observe([2, 2], mode),
+                             ("SABR_STATUS=PENDING PENDING_SEEN=1", "VERIFICATION_PENDING"))
+
+    def test_unrelated_transport_error_remains_visible(self):
+        self.assertEqual(self.observe([2], "http")[1], "HTTP 429")
+
+    def test_unrecognized_status_stops_without_a_retry(self):
+        self.assertEqual(self.observe([99]), ("SABR_STATUS=UNKNOWN PENDING_SEEN=0", "VERIFICATION_UNKNOWN"))
+
+    def test_no_event_and_explicit_ok_are_distinct(self):
+        self.assertEqual(self.observe([]), ("SABR_STATUS=UNREPORTED PENDING_SEEN=0", "COMPLETE"))
+        self.assertEqual(self.observe([1]), ("SABR_STATUS=OK PENDING_SEEN=0", "COMPLETE"))
+
 
 @unittest.skipUnless(shutil.which("node"), "requires Node for offline JS selection")
 class SelectionTests(unittest.TestCase):

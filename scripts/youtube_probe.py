@@ -38,7 +38,10 @@ ERRORS = {
     "NO_STREAM_URL": ("no_stream_url", "no valid url"),
     "MANIFEST_ONLY": ("manifest_only",),
     "PROTECTED_MEDIA": ("protected_media",),
-    "VERIFICATION_REQUIRED": ("verification_required", "stream protection attestation"),
+    "VERIFICATION_PENDING": ("verification_pending", "stream protection attestation pending"),
+    "VERIFICATION_REQUIRED": ("verification_required", "stream protection attestation rejected",
+                              "stream protection attestation required"),
+    "VERIFICATION_UNKNOWN": ("verification_unknown",),
     "SABR_CONFIG": ("sabr_config",),
     "SABR_DEPENDENCY": ("sabr_dependency",),
     "SHORT_READ": ("short_read",),
@@ -259,8 +262,50 @@ async function save(body, path, expected) {
   if (!written || (expected && written !== Number(expected))) throw Error("SHORT_READ");
 }
 
-// Only for a server-advertised public VOD stream, with no identity changes,
-// token minting, player reloads, or retries. Stop on a verification request.
+// Status 2 is provisional. Give the same stream a bounded window to resolve it.
+// Do not start a second session, supply credentials, or retry a refusal.
+async function observeSabr(stream, read, pendingMs = 8000) {
+  let state = "UNREPORTED", sawPending = false, done = false;
+  let timer, terminal, rejectStop;
+  const stopped = new Promise((_, reject) => { rejectStop = reject; });
+  function stop(label) {
+    if (done || terminal) return;
+    terminal = Error(label);
+    rejectStop(terminal);
+    void stream.abort().catch(() => {});
+  }
+  stream.on("streamProtectionStatusUpdate", ({status}) => {
+    if (done || terminal) return;
+    if (status === 2) {
+      state = "PENDING";
+      sawPending = true;
+      // Repeated pending events cannot extend the deadline.
+      timer ??= setTimeout(() => stop("VERIFICATION_PENDING"), pendingMs);
+    } else if (status === 1) {
+      state = "OK";
+      clearTimeout(timer);
+      timer = undefined;
+    } else {
+      state = status === 3 ? "REQUIRED" : "UNKNOWN";
+      stop("VERIFICATION_" + state);
+    }
+  });
+  try {
+    await Promise.race([stopped, Promise.resolve().then(read)]);
+    if (terminal) throw terminal;
+    // EOF alone cannot settle an outstanding verification.
+    if (state === "PENDING") throw Error("VERIFICATION_PENDING");
+  } catch (e) {
+    done = true;
+    if (!terminal) await stream.abort().catch(() => {});
+    throw terminal ?? e;
+  } finally {
+    done = true;
+    clearTimeout(timer);
+    console.log("MH:SABR_STATUS=" + state + " PENDING_SEEN=" + Number(sawPending));
+  }
+}
+
 async function saveSabr(yt, info, v, a) {
   const config = info.player_config?.media_common_config?.media_ustreamer_request_config
                       ?.video_playback_ustreamer_config;
@@ -278,23 +323,12 @@ async function saveSabr(yt, info, v, a) {
     clientInfo: {clientName: name, clientVersion: client.clientVersion},
     formats: [videoFormat, audioFormat],
   });
-  let blocked = false;
-  stream.on("streamProtectionStatusUpdate", ({status}) => {
-    if (status === 2 || status === 3) {
-      blocked = true;
-      void stream.abort();
-    }
-  });
-  try {
+  await observeSabr(stream, async () => {
     const {videoStream, audioStream} = stream.start({
       videoFormat, audioFormat, maxRetries: 0, isPostLiveDvr: false, stallDetectionMs: 15000
     });
     await Promise.all([save(videoStream, file + ".video"), save(audioStream, file + ".audio")]);
-  } catch (e) {
-    if (!blocked) await stream.abort().catch(() => {});
-    throw blocked ? Error("VERIFICATION_REQUIRED") : e;
-  }
-  if (blocked) throw Error("VERIFICATION_REQUIRED");
+  });
 }
 
 console.log("MH:INFO");
@@ -333,6 +367,7 @@ TRACK_INFO = re.compile(
     r"MUXED=\d{1,5} VIDEO_ONLY=\d{1,5} AUDIO_ONLY=\d{1,5} DIRECT=\d{1,5} SABR=[01] MANIFEST=[01]"
 )
 PLAN = re.compile(r"MODE=(MUXED|PAIR|SABR) HEIGHT=([1-9]\d{0,2}) ITAGS=(\d{1,5})(?:\+(\d{1,5}))?")
+SABR_STATUS = re.compile(r"SABR_STATUS=(UNREPORTED|OK|PENDING|REQUIRED|UNKNOWN) PENDING_SEEN=[01]")
 
 
 def mux(path):
@@ -361,7 +396,8 @@ def js_progress(log):
         if not line.startswith("MH:"):
             continue
         tag = line[3:]
-        if tag in {"INFO", "DOWNLOAD", "VERSION=" + YTJS_VERSION} or TRACK_INFO.fullmatch(tag):
+        if (tag in {"INFO", "DOWNLOAD", "VERSION=" + YTJS_VERSION}
+                or TRACK_INFO.fullmatch(tag) or SABR_STATUS.fullmatch(tag)):
             mark(tag)
         elif match := PLAN.fullmatch(tag):
             plan = match
@@ -432,6 +468,8 @@ def result(proc):
             details["tracks"] = line[3:]
         elif line.startswith("MH:") and PLAN.fullmatch(line[3:]):
             details["plan"] = line[3:]
+        elif line.startswith("MH:") and SABR_STATUS.fullmatch(line[3:]):
+            details["verification"] = line[3:]
         elif line.startswith("MH:ERROR=") and line[9:] in ERRORS:
             problem = line[9:]
         elif stage == 3 and re.fullmatch(r"MH:OK=\d{1,9}", line):
