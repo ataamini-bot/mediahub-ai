@@ -2,8 +2,8 @@
 """One-shot MediaHub YouTube comparison. Run as a file with --live on the Docker host.
 
 Tests the public Big Buck Bunny film by Blender Foundation (CC BY 3.0,
-https://peach.blender.org/about/) at a common muxed MP4 format. This is
-an opt-in diagnostic, never a request handler or a retry loop.
+https://peach.blender.org/about/). Use --live --only youtube.js for a single
+adaptive test. This diagnostic never changes the bot's routing or settings.
 """
 import json
 import math
@@ -27,13 +27,22 @@ OUTPUT = Path("/tmp/probe.mp4")
 STAGES = ("SETUP", "INFO", "DOWNLOAD", "CHECK")
 ERRORS = {
     "HUMAN_CHECK": ("not a bot", "botdetection", "human_check", "captcha"),
-    "HTTP_429": ("too many requests", "http 429", "http error 429", "ratelimit", "status 429"),
+    "HTTP_429": ("too many requests", "http 429", "http error 429", "ratelimit", "status 429", "returned 429"),
     "PRIVATE": ("private video", "videoprivate", "members-only", "members only"),
     "AGE_CHECK": ("confirm your age", "agerestricted", "age restricted"),
     "LOGIN_REQUIRED": ("login_required", "login required", "sign in"),
-    "HTTP_403": ("http error 403", "http 403", "status 403", "403 forbidden"),
+    "HTTP_403": ("http error 403", "http 403", "status 403", "403 forbidden", "returned 403"),
     "UNAVAILABLE": ("videounavailable", "video unavailable", "unplayable", "video is unavailable"),
-    "NO_FORMAT_18": ("no_format_18", "no matching formats", "requested format is not available"),
+    "NO_FORMAT_18": ("no_format_18", "requested format is not available"),
+    "NO_COMPATIBLE_PAIR": ("no_compatible_pair", "no matching formats", "could not select formats"),
+    "NO_STREAM_URL": ("no_stream_url", "no valid url"),
+    "MANIFEST_ONLY": ("manifest_only",),
+    "PROTECTED_MEDIA": ("protected_media",),
+    "VERIFICATION_REQUIRED": ("verification_required", "stream protection attestation"),
+    "SABR_CONFIG": ("sabr_config",),
+    "SABR_DEPENDENCY": ("sabr_dependency",),
+    "SHORT_READ": ("short_read",),
+    "MUX_FAILED": ("mux_failed",),
     "NO_STREAMS": ("no_streams", "no video formats", "streaming data not available"),
     "INCOMPLETE_INFO": ("incomplete_info",),
     "SIZE_LIMIT": ("size_limit", "file too large", "max-filesize"),
@@ -58,12 +67,12 @@ def reason(error):
     return "FAILED"
 
 
-def verify(path, expected):
+def verify(path, expected, height=360):
     """Check both tracks through the end, not just HTTP status or an MP4 header."""
     size = path.stat().st_size if path.is_file() else 0
     if size > LIMIT:
         raise ValueError("SIZE_LIMIT")
-    if not size or not math.isfinite(expected) or expected <= 0:
+    if not size or not math.isfinite(expected) or expected <= 0 or not 1 <= height <= 720:
         raise ValueError("INVALID_MEDIA")
     res = subprocess.run([
         "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
@@ -78,7 +87,7 @@ def verify(path, expected):
         kind = track.get("codec_type")
         if kind not in ("audio", "video") or not track.get("codec_name"):
             continue
-        if kind == "video" and track.get("height") != 360:
+        if kind == "video" and track.get("height") != height:
             continue
         duration = float(track.get("duration") or 0)
         packets = int(track.get("nb_read_packets") or 0)
@@ -164,7 +173,7 @@ def pytube():
 
 
 YTJS = r"""
-import { Innertube, Platform } from "npm:youtubei.js@VERSION_HERE";
+import { Innertube, Platform, Constants } from "npm:youtubei.js@VERSION_HERE";
 const [id, file, limit] = Deno.args;
 console.log("MH:VERSION=VERSION_HERE");
 // Keep the library's JavaScript evaluator in a separate, permissionless worker.
@@ -182,6 +191,112 @@ Platform.shim.eval = async ({output}) => {
     });
   } finally { clearTimeout(timer); w.terminate(); }
 };
+// Use a single selection from this response. Never retry a refused request.
+function pick(streams) {
+  const all = [...(streams?.formats ?? []), ...(streams?.adaptive_formats ?? [])];
+  const direct = f => Boolean(f.url || f.signature_cipher || f.cipher);
+  const av = all.filter(f => f.has_audio || f.has_video);
+  const urlCount = av.filter(direct).length;
+  const sabr = !!streams?.server_abr_streaming_url;
+  const manifests = !!(streams?.hls_manifest_url || streams?.dash_manifest_url);
+  const mux = av.filter(f => f.has_audio && f.has_video).length;
+  const video = av.filter(f => !f.has_audio).length;
+  const audio = av.filter(f => !f.has_video).length;
+  console.log("MH:MUXED=" + mux + " VIDEO_ONLY=" + video + " AUDIO_ONLY=" + audio +
+              " DIRECT=" + urlCount + " SABR=" + Number(sabr) + " MANIFEST=" + Number(manifests));
+  if (!av.length) throw Error(manifests ? "MANIFEST_ONLY" : "NO_STREAMS");
+  const clear = av.filter(f => !f.drm_families?.length && !f.drm_track_type);
+  if (!clear.length) throw Error("PROTECTED_MEDIA");
+  const usable = clear.filter(f => Number.isInteger(f.itag) && f.itag > 0 &&
+    !f.is_type_otf && !f.has_text && /^(video|audio)\/(mp4|webm)\b/.test(f.mime_type));
+  // YouTube.js resolves an itag to the first occurrence, including language variants.
+  const accessible = usable.filter(f => direct(f) && all.find(x => x.itag === f.itag) === f);
+  const cost = f => Number(f.content_length) || 0;
+  let tooBig = false;
+  function fits(parts) {
+    if (parts.reduce((n, f) => n + cost(f), 0) <= Number(limit)) return true;
+    tooBig = true;
+    return false;
+  }
+  const heightOK = f => Number.isInteger(f.height) && f.height > 0 && f.height <= 720;
+  const vScore = f => (f.height > 360 ? 10000 : 0) + Math.abs(360 - f.height) * 10 +
+    (f.mime_type.includes("avc1") ? 0 : f.mime_type.includes("mp4") ? 1 : 2);
+  const aScore = f => (f.is_original || f.audio_track?.audio_is_default ? 0 : 20) +
+    (f.mime_type.includes("mp4") ? 0 : 5) + (f.is_drc ? 2 : 0) +
+    Math.abs((f.bitrate || 128000) - 128000) / 100000;
+  const combined = accessible.filter(f => f.has_audio && f.has_video &&
+    f.mime_type.startsWith("video/mp4") && heightOK(f)).sort((a,b) => vScore(a) - vScore(b));
+  const one = combined.find(f => fits([f]));
+  if (one) return {mode: "MUXED", v: one};
+  function pair(list, mode) {
+    const vs = list.filter(f => f.has_video && !f.has_audio && heightOK(f))
+                   .sort((a,b) => vScore(a) - vScore(b));
+    const as = list.filter(f => f.has_audio && !f.has_video)
+                   .sort((a,b) => aScore(a) - aScore(b));
+    for (const v of vs) for (const a of as) {
+      if (fits([v,a])) return {mode, v, a};
+    }
+  }
+  const selection = pair(accessible, "PAIR") ||
+    (sabr && pair(usable.filter(f => streams.adaptive_formats?.includes(f)), "SABR"));
+  if (selection) return selection;
+  if (tooBig) throw Error("SIZE_LIMIT");
+  if (manifests && !urlCount && !sabr) throw Error("MANIFEST_ONLY");
+  if (!urlCount && !sabr) throw Error("NO_STREAM_URL");
+  throw Error("NO_COMPATIBLE_PAIR");
+}
+
+let bytes = 0;
+async function save(body, path, expected) {
+  const out = await Deno.open(path, {createNew: true, write: true});
+  let written = 0;
+  await body.pipeThrough(new TransformStream({transform(chunk, controller) {
+    bytes += chunk.byteLength;
+    written += chunk.byteLength;
+    if (bytes > Number(limit)) throw Error("SIZE_LIMIT");
+    controller.enqueue(chunk);
+  }})).pipeTo(out.writable);
+  if (!written || (expected && written !== Number(expected))) throw Error("SHORT_READ");
+}
+
+// Only for a server-advertised public VOD stream, with no identity changes,
+// token minting, player reloads, or retries. Stop on a verification request.
+async function saveSabr(yt, info, v, a) {
+  const config = info.player_config?.media_common_config?.media_ustreamer_request_config
+                      ?.video_playback_ustreamer_config;
+  const client = yt.session.context.client;
+  const name = Number(Constants.CLIENT_NAME_IDS[client.clientName]);
+  if (!config || !name || !yt.session.player) throw Error("SABR_CONFIG");
+  const [{ SabrStream }, { buildSabrFormat }] = await Promise.all([
+    import("npm:googlevideo@5.2.0/sabr-stream"),
+    import("npm:googlevideo@5.2.0/utils"),
+  ]).catch(() => { throw Error("SABR_DEPENDENCY"); });
+  const videoFormat = buildSabrFormat(v), audioFormat = buildSabrFormat(a);
+  const url = await yt.session.player.decipher(info.streaming_data.server_abr_streaming_url);
+  const stream = new SabrStream({
+    videoId: id, serverAbrStreamingUrl: url, videoPlaybackUstreamerConfig: config,
+    clientInfo: {clientName: name, clientVersion: client.clientVersion},
+    formats: [videoFormat, audioFormat],
+  });
+  let blocked = false;
+  stream.on("streamProtectionStatusUpdate", ({status}) => {
+    if (status === 2 || status === 3) {
+      blocked = true;
+      void stream.abort();
+    }
+  });
+  try {
+    const {videoStream, audioStream} = stream.start({
+      videoFormat, audioFormat, maxRetries: 0, isPostLiveDvr: false, stallDetectionMs: 15000
+    });
+    await Promise.all([save(videoStream, file + ".video"), save(audioStream, file + ".audio")]);
+  } catch (e) {
+    if (!blocked) await stream.abort().catch(() => {});
+    throw blocked ? Error("VERIFICATION_REQUIRED") : e;
+  }
+  if (blocked) throw Error("VERIFICATION_REQUIRED");
+}
+
 console.log("MH:INFO");
 try {
   const yt = await Innertube.create();
@@ -189,46 +304,92 @@ try {
   const state = info.playability_status;
   if (state?.status !== "OK") throw Error([state?.status, state?.reason].join(" "));
   const meta = info.basic_info;
-  if (meta?.id !== id || !meta.title || !(meta.duration > 0 && meta.duration <= 1200))
-    throw Error("INCOMPLETE_INFO");
-  const streams = info.streaming_data;
-  if (!streams?.formats?.length && !streams?.adaptive_formats?.length) throw Error("NO_STREAMS");
+  if (meta?.id !== id || !meta.title || !(meta.duration > 0 && meta.duration <= 1200)
+      || meta.is_live || meta.is_post_live_dvr) throw Error("INCOMPLETE_INFO");
   console.log("MH:DOWNLOAD");
-  const opts = { itag: 18, type: "video+audio", format: "mp4" };
-  const format = info.chooseFormat(opts);
-  if (Number(format.content_length || 0) > Number(limit)) throw Error("SIZE_LIMIT");
-  const body = await info.download(opts);
-  const out = await Deno.open(file, {createNew: true, write: true});
-  let bytes = 0;
-  await body.pipeThrough(new TransformStream({transform(chunk, controller) {
-    bytes += chunk.byteLength;
-    if (bytes > Number(limit)) throw Error("SIZE_LIMIT");
-    controller.enqueue(chunk);
-  }})).pipeTo(out.writable);
+  const {mode, v, a} = pick(info.streaming_data);
+  console.log("MH:MODE=" + mode + " HEIGHT=" + v.height + " ITAGS=" + v.itag + (a ? "+" + a.itag : ""));
+  if (mode === "SABR") {
+    await saveSabr(yt, info, v, a);
+  } else {
+    const get = async (f, type, suffix) => {
+      const body = await info.download({itag: f.itag, type, format: f.mime_type.includes("mp4") ? "mp4" : "webm"});
+      await save(body, file + suffix, f.content_length);
+    };
+    if (a) {
+      await get(v, "video", ".video");
+      await get(a, "audio", ".audio");
+    } else await get(v, "video+audio", "");
+  }
   console.log("MH:DURATION=" + meta.duration);
 } catch (e) {
-  console.error(e.name, e.message, e.info?.error_type, "HTTP", e.info?.response?.status);
+  console.error(e?.name, e?.message ?? String(e), e?.info?.error_type, "HTTP", e?.info?.response?.status);
   Deno.exit(1);
 }
 """
 
 
+TRACK_INFO = re.compile(
+    r"MUXED=\d{1,5} VIDEO_ONLY=\d{1,5} AUDIO_ONLY=\d{1,5} DIRECT=\d{1,5} SABR=[01] MANIFEST=[01]"
+)
+PLAN = re.compile(r"MODE=(MUXED|PAIR|SABR) HEIGHT=([1-9]\d{0,2}) ITAGS=(\d{1,5})(?:\+(\d{1,5}))?")
+
+
+def mux(path):
+    """Join local tracks without re-encoding or fetching URLs via FFmpeg."""
+    video, audio = Path(str(path) + ".video"), Path(str(path) + ".audio")
+    if any(not p.is_file() or not p.stat().st_size for p in (video, audio)):
+        raise ValueError("SHORT_READ")
+    if video.stat().st_size + audio.stat().st_size > LIMIT:
+        raise ValueError("SIZE_LIMIT")
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-n"]
+    for track in (video, audio):
+        with track.open("rb") as f:
+            webm = f.read(4) == bytes.fromhex("1a45dfa3")
+        cmd += ["-protocol_whitelist", "file", "-f", "matroska" if webm else "mov",
+                "-i", str(track)]
+    cmd += ["-map", "0:v:0", "-map", "1:a:0", "-map_metadata", "-1",
+            "-c", "copy", "-f", "mp4", str(path)]
+    proc = subprocess.run(cmd, capture_output=True, timeout=20)
+    if proc.returncode:
+        raise ValueError("MUX_FAILED")
+
+
+def js_progress(log):
+    plan = None
+    for line in log.splitlines():
+        if not line.startswith("MH:"):
+            continue
+        tag = line[3:]
+        if tag in {"INFO", "DOWNLOAD", "VERSION=" + YTJS_VERSION} or TRACK_INFO.fullmatch(tag):
+            mark(tag)
+        elif match := PLAN.fullmatch(tag):
+            plan = match
+            mark(tag)
+    return plan
+
+
 def youtubejs():
     js = Path("/tmp/probe.mjs")
     js.write_text(YTJS.replace("VERSION_HERE", YTJS_VERSION), encoding="utf-8")
-    proc = subprocess.run([
-        "deno", "run", "--quiet", "--no-config", "--no-lock", "--no-prompt",
-        "--unstable-worker-options", "--allow-net", "--allow-env=TMPDIR,TMP,TEMP",
-        "--allow-read=/tmp", "--allow-write=" + str(OUTPUT), str(js),
-        VIDEO, str(OUTPUT), str(LIMIT),
-    ], capture_output=True, text=True, timeout=125)
-    for line in proc.stdout.splitlines():
-        if line in {"MH:INFO", "MH:DOWNLOAD", "MH:VERSION=" + YTJS_VERSION}:
-            print(line, flush=True)
-    duration = re.search(r"^MH:DURATION=(\d+)$", proc.stdout, re.M)
-    if proc.returncode or not duration:
+    outputs = ",".join(str(OUTPUT) + suffix for suffix in ("", ".video", ".audio"))
+    try:
+        proc = subprocess.run([
+            "deno", "run", "--quiet", "--no-config", "--no-lock", "--no-prompt",
+            "--unstable-worker-options", "--allow-net", "--allow-env=TMPDIR,TMP,TEMP",
+            "--allow-read=/tmp", "--allow-write=" + outputs, str(js),
+            VIDEO, str(OUTPUT), str(LIMIT),
+        ], capture_output=True, text=True, timeout=115)
+    except subprocess.TimeoutExpired as exc:
+        js_progress((exc.stdout or b"").decode(errors="replace"))
+        raise
+    plan = js_progress(proc.stdout)
+    duration = re.search(r"^MH:DURATION=(\d{1,4})$", proc.stdout, re.M)
+    if proc.returncode or not plan or not duration:
         raise RuntimeError(proc.stderr[-4096:])
-    return float(duration[1])
+    if plan[1] != "MUXED":
+        mux(OUTPUT)
+    return float(duration[1]), int(plan[2])
 
 
 def inside(engine):
@@ -239,9 +400,15 @@ def inside(engine):
         # No host paths or persistent volumes. Only temporary files inside this container.
         if engine != "pytubefix":
             resource.setrlimit(resource.RLIMIT_FSIZE, (LIMIT, LIMIT))
-        duration = {"yt-dlp": ytdlp, "pytubefix": pytube, "youtube.js": youtubejs}[engine]()
+        if engine == "youtube.js":
+            if not shutil.which("ffmpeg"):
+                raise RuntimeError("MISSING_TOOL")
+            duration, height = youtubejs()
+        else:
+            duration = {"yt-dlp": ytdlp, "pytubefix": pytube}[engine]()
+            height = 360
         mark("CHECK")
-        size = verify(OUTPUT, duration)
+        size = verify(OUTPUT, duration, height)
         mark(f"OK={size}")
     except Exception as exc:
         mark("ERROR=" + reason(type(exc).__name__ + " " + str(exc)))
@@ -255,27 +422,33 @@ def result(proc):
     version = "-"
     problem = "FAILED"
     size = 0
+    details = {}
     for line in proc.stdout.decode(errors="replace").splitlines():
         if line.startswith("MH:VERSION=") and re.fullmatch(r"[0-9][0-9.]{0,24}", line[11:]):
             version = line[11:]
         elif stage + 1 < len(STAGES) and line == "MH:" + STAGES[stage + 1]:
             stage += 1
+        elif line.startswith("MH:") and TRACK_INFO.fullmatch(line[3:]):
+            details["tracks"] = line[3:]
+        elif line.startswith("MH:") and PLAN.fullmatch(line[3:]):
+            details["plan"] = line[3:]
         elif line.startswith("MH:ERROR=") and line[9:] in ERRORS:
             problem = line[9:]
         elif stage == 3 and re.fullmatch(r"MH:OK=\d{1,9}", line):
             size = int(line[6:])
+    extra = "".join(" " + value for value in details.values())
     if proc.returncode == 125:
         problem = "DOCKER_ERROR"
     elif proc.returncode == 137:
         problem = "KILLED"
     elif proc.returncode == 0 and stage == 3 and 0 < size <= LIMIT:
-        return f"VERSION={version} INFO=OK DOWNLOAD=OK CHECK=OK BYTES={size}", "OK"
+        return f"VERSION={version} INFO=OK DOWNLOAD=OK CHECK=OK BYTES={size}{extra}", "OK"
     fields = [f"VERSION={version}"]
     for i, name in enumerate(STAGES):
         if i or not stage:
             state = "OK" if i < stage else problem if i == stage else "SKIP"
             fields.append(f"{name}={state}")
-    return " ".join(fields), problem
+    return " ".join(fields) + extra, problem
 
 
 def isolated(engine, image, network, code):
@@ -321,7 +494,7 @@ def backend():
     return info[0], networks[0]
 
 
-def live():
+def live(engines=ENGINES):
     if not shutil.which("docker"):
         print("PROBE=DOCKER_NOT_FOUND")
         return 2
@@ -331,10 +504,10 @@ def live():
         print("PROBE=CHECK_MEDIAHUB_BACKEND_AND_NETWORK")
         return 2
     source = Path(__file__).read_bytes()
-    print(f"VIDEO={VIDEO} MP4=360p IMAGE={image[7:19]}", flush=True)
+    print(f"VIDEO={VIDEO} LIMIT_MIB={LIMIT // MIB} IMAGE={image[7:19]}", flush=True)
     verified = []
     attempted = 0
-    for engine in ENGINES:
+    for engine in engines:
         available = re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())
         if not available or int(available[1]) < 640 * 1024:
             print("STOP=LOW_MEMORY", flush=True)
@@ -349,19 +522,22 @@ def live():
         if outcome in {"HTTP_429", "KILLED", "DOCKER_ERROR"}:
             print("STOP=" + outcome, flush=True)
             break
-    print(f"TESTED={attempted}/{len(ENGINES)} VERIFIED=" + (",".join(verified) or "NONE"))
-    return 0 if len(verified) == len(ENGINES) else 1
+    print(f"TESTED={attempted}/{len(engines)} VERIFIED=" + (",".join(verified) or "NONE"))
+    return 0 if len(verified) == len(engines) else 1
 
 
 if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["--live"] and __file__ != "<stdin>":
             sys.exit(live())
+        if (__file__ != "<stdin>" and len(sys.argv) == 4
+                and sys.argv[1:3] == ["--live", "--only"] and sys.argv[3] in ENGINES):
+            sys.exit(live((sys.argv[3],)))
         if (__file__ == "<stdin>" and len(sys.argv) == 3
                 and sys.argv[1] == "--in-container" and sys.argv[2] in ENGINES
                 and Path("/.dockerenv").exists() and Path.cwd() == Path("/tmp")):
             sys.exit(inside(sys.argv[2]))
-        print("Usage: python3 -IB youtube_probe.py --live")
+        print("Usage: python3 -IB youtube_probe.py --live [--only yt-dlp|pytubefix|youtube.js]")
         sys.exit(2)
     except KeyboardInterrupt:
         print("PROBE=CANCELLED")

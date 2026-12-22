@@ -1,5 +1,6 @@
 """Offline regression tests. Run python3 -m unittest discover -s tests -p test_youtube_probe.py."""
 import contextlib
+import json
 import io
 from pathlib import Path
 import shutil
@@ -25,7 +26,11 @@ class ProbeTests(unittest.TestCase):
             ("HTTP Error 429: Too Many Requests", "HTTP_429"),
             ("AGE_RESTRICTED confirm your age", "AGE_CHECK"),
             ("VideoPrivate", "PRIVATE"),
-            ("No matching formats found", "NO_FORMAT_18"),
+            ("No matching formats found", "NO_COMPATIBLE_PAIR"),
+            ("NO_FORMAT_18", "NO_FORMAT_18"),
+            ("Server returned 403", "HTTP_403"),
+            ("Server returned 429", "HTTP_429"),
+            ("Stream protection attestation rejected", "VERIFICATION_REQUIRED"),
             ("[Errno 27] File too large", "SIZE_LIMIT"),
             ("[Errno 28] No space left on device", "NO_SPACE"),
             ("timeout", "TIMEOUT"),
@@ -124,6 +129,89 @@ class ProbeTests(unittest.TestCase):
         self.assertIn("STOP=LOW_MEMORY", out.getvalue())
 
 
+    @patch.object(probe.shutil, "which", return_value="/usr/bin/docker")
+    @patch.object(probe, "backend", return_value=("image", "test_mediahub"))
+    @patch.object(Path, "read_text", return_value="MemAvailable: 999999 kB")
+    @patch.object(probe, "isolated", return_value=("CHECK=OK", "OK"))
+    def test_select_one_engine(self, run, *_):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(probe.live(("youtube.js",)), 0)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], "youtube.js")
+        self.assertIn("TESTED=1/1 VERIFIED=youtube.js", out.getvalue())
+
+    def test_only_numeric_diagnostics_and_selected_format(self):
+        log = ("MH:INFO\nMH:DOWNLOAD\nMH:MUXED=0 VIDEO_ONLY=3 AUDIO_ONLY=1 DIRECT=0 SABR=1 MANIFEST=0\n"
+               "MH:MODE=SABR HEIGHT=240 ITAGS=133+140\n"
+               "MH:MODE=PAIR HEIGHT=144 ITAGS=160+140?token=secret\n"
+               "MH:ERROR=VERIFICATION_REQUIRED\n")
+        parsed, status = probe.result(process(log, 1))
+        self.assertEqual(status, "VERIFICATION_REQUIRED")
+        self.assertIn("HEIGHT=240 ITAGS=133+140", parsed)
+        self.assertIn("SABR=1", parsed)
+        self.assertNotIn("secret", parsed)
+        self.assertNotIn("CHECK=OK", parsed)
+
+    def test_must_have_both_input_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "combined.mp4"
+            Path(str(out) + ".video").write_bytes(b"only video")
+            with self.assertRaisesRegex(ValueError, "SHORT_READ"):
+                probe.mux(out)
+
+
+@unittest.skipUnless(shutil.which("node"), "requires Node for offline JS selection")
+class SelectionTests(unittest.TestCase):
+    # Run the actual selector without loading any npm modules or contacting YouTube.
+    def select(self, streams):
+        start = probe.YTJS.index("function pick(")
+        end = probe.YTJS.index("let bytes = 0;", start)
+        source = "const limit = 1000;\n" + probe.YTJS[start:end] + """
+try {
+  const {mode, v, a} = pick(JSON.parse(process.argv[1]));
+  console.log([mode, v.itag, a?.itag].filter(Boolean).join(" "));
+} catch (e) { console.log(e.message); }
+"""
+        return subprocess.check_output(
+            ["node", "-e", source, json.dumps(streams)], text=True, timeout=5
+        ).splitlines()[-1]
+
+    video = dict(itag=134, height=360, has_video=True, mime_type='video/mp4', content_length=500)
+    audio = dict(itag=140, has_audio=True, mime_type='audio/mp4', content_length=150)
+    one = dict(video, itag=22, height=720, has_audio=True, url="fixture")
+
+    def test_non_18_muxed(self):
+        self.assertEqual(self.select({"formats": [self.one]}), "MUXED 22")
+
+    def test_pair_without_muxed_and_size_fallback(self):
+        tracks = [dict(self.video, url="fixture"), dict(self.audio, url="fixture")]
+        self.assertEqual(self.select({"adaptive_formats": tracks}), "PAIR 134 140")
+        tracks[0]["content_length"] = 900
+        self.assertEqual(self.select({"adaptive_formats": tracks}), "SIZE_LIMIT")
+        tracks.append(dict(self.video, itag=133, height=240, url="fixture"))
+        self.assertEqual(self.select({"adaptive_formats": tracks}), "PAIR 133 140")
+
+    def test_sabr_requires_explicit_stream_url(self):
+        data = {"adaptive_formats": [self.video, self.audio]}
+        self.assertEqual(self.select(data), "NO_STREAM_URL")
+        data["server_abr_streaming_url"] = "fixture"
+        self.assertEqual(self.select(data), "SABR 134 140")
+        data["adaptive_formats"] = [dict(track, url="fixture") for track in (self.video, self.audio)]
+        self.assertEqual(self.select(data), "PAIR 134 140")
+
+    def test_no_protected_incompatible_or_incomplete_fallback(self):
+        for data, expected in [
+            ({"formats": [dict(self.one, drm_families=["restricted"])]}, "PROTECTED_MEDIA"),
+            ({"adaptive_formats": [dict(self.audio, url="fixture")]}, "NO_COMPATIBLE_PAIR"),
+            ({"formats": [dict(self.one, height=2160)]}, "NO_COMPATIBLE_PAIR"),
+            ({"hls_manifest_url": "fixture"}, "MANIFEST_ONLY"),
+            ({}, "NO_STREAMS"),
+        ]:
+            with self.subTest(expected=expected):
+                self.assertEqual(self.select(data), expected)
+
+
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires ffmpeg")
 class MediaTests(unittest.TestCase):
     def test_audio_video_truncation_and_duration(self):
@@ -148,3 +236,16 @@ class MediaTests(unittest.TestCase):
                 sample.write_bytes(data)
                 with self.assertRaises(ValueError):
                     probe.verify(sample, 4)
+
+    def test_join_separate_tracks_and_check_actual_selected_height(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "test.mp4"
+            cmd = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i"]
+            subprocess.run(cmd + ["testsrc2=size=426x240:rate=15", "-t", "4", "-c:v",
+                                   "mpeg4", "-threads", "1", "-f", "mp4", str(out) + ".video"], check=True)
+            subprocess.run(cmd + ["sine=frequency=350:sample_rate=44100", "-t", "4", "-c:a",
+                                   "aac", "-f", "mp4", str(out) + ".audio"], check=True)
+            probe.mux(out)
+            self.assertEqual(probe.verify(out, 4, 240), out.stat().st_size)
+            with self.assertRaises(ValueError):
+                probe.verify(out, 4, 360)
