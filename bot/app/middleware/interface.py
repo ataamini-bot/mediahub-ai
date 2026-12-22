@@ -21,7 +21,7 @@ FINAL = re.compile(
     r"^(?:admin:(?:change:(?:confirm|final)|finance:confirm|setting:confirm|"
     r"plan:[a-z_]+:confirm|homebutton:delete:[0-9]+|channel:delete:[0-9]+)|"
     r"payment_admin:(?:approve-confirm|reject-confirm):[0-9]+|ops:confirm|customer:confirm|backup:confirm|"
-    r"broadcast:confirm|broadcast:action:(?:resume|cancel):[0-9]+|credit:admin:confirm|credit:pay:confirm|coupon:confirm)$"
+    r"broadcast:confirm|broadcast:action:(?:resume|cancel):[0-9]+|credit:admin:confirm|credit:pay:confirm|coupon:confirm|affiliate:confirm)$"
 )
 # These legacy actions previously wrote immediately from a detail screen.
 DIRECT = re.compile(
@@ -65,6 +65,8 @@ class InterfaceContext(BaseMiddleware):
                 pass
         tokens = (ui_actor.set(user.id if user else None), ui_state.set(data.get("state")), ui_language.set(language))
         try:
+            from app.runtime_config import runtime_configuration
+            await runtime_configuration(language)
             return await handler(event, data)
         finally:
             ui_actor.reset(tokens[0]); ui_state.reset(tokens[1]); ui_language.reset(tokens[2])

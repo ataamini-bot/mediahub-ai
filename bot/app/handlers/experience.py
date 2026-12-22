@@ -44,7 +44,7 @@ from app.services.backend import (
     reopen_support_ticket,
 )
 from app.state.experience import SupportStates
-from app.services.topic_delivery import send_support_notification, send_attachment
+from app.services.topic_delivery import send_support_notification, send_attachment, support_username
 from app.middleware.interface import ui_language
 
 
@@ -322,7 +322,7 @@ def _support_attachment(message: Message) -> tuple[str | None, str | None]:
 
 def _ticket_notification(ticket: dict) -> str:
     user = ticket.get("user") or {}
-    username = f"@{user['username']}" if user.get("username") else "—"
+    username = support_username(user)
     full_name = " ".join(
         value for value in (user.get("first_name"), user.get("last_name")) if value
     ) or "—"
@@ -353,6 +353,7 @@ async def receive_support_message(message: Message, state: FSMContext) -> None:
     try:
         ticket = await create_support_ticket(
             telegram_id=message.from_user.id,
+            username=message.from_user.username,
             category=category,
             body=body,
             telegram_file_id=file_id,
@@ -472,6 +473,7 @@ async def receive_user_ticket_reply(message: Message, state: FSMContext) -> None
     try:
         ticket = await user_reply_support_ticket(
             telegram_id=message.from_user.id,
+            username=message.from_user.username,
             ticket_id=int(data.get("support_ticket_id")),
             body=body,
             telegram_file_id=file_id,
@@ -550,9 +552,10 @@ def _ticket_detail_text(ticket: dict, language: str = "fa") -> str:
     lines = [
         f"🎫 <b>{(_tr('تیکت') if is_fa else 'Ticket')} #{ticket['id']}</b>",
         "",
+        f"{(_tr('کاربر') if is_fa else 'User')}: <code>{user.get('telegram_id')}</code>",
+        f"{('نام کاربری' if is_fa else 'Username')}: {html.escape(support_username(user))}",
         f"{(_tr('موضوع') if is_fa else 'Subject')}: <b>{html.escape(category)}</b>",
         f"{(_tr('وضعیت') if is_fa else 'Status')}: <b>{status}</b>",
-        f"{(_tr('کاربر') if is_fa else 'User')}: <code>{user.get('telegram_id')}</code>",
         f"{(_tr('زبان') if is_fa else 'Language')}: <code>{user.get('effective_language') or 'fa'}</code>",
         f"{(_tr('پلن') if is_fa else 'Plan')}: <code>{html.escape(str(ticket.get('plan_name') or 'Free'))}</code>",
         "",

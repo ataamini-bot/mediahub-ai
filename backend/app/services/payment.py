@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.language import effective_language
 from app.models.payment import Payment, PaymentStatus
+from app.services.affiliates import accrue
 from app.models.payment_order import PaymentOrder
 from app.models.download_job import DownloadJob, DownloadJobStatus
 from app.models.plan import Plan
@@ -582,6 +583,7 @@ class PaymentService:
         await CouponService(self.session).transition(payment.order_id, "redeemed",
             actor=admin_telegram_id or user.telegram_id, payment_id=payment.id)
 
+        await accrue(self.session, payment)
         AuditService(self.session).record(action="payment.approved" if admin_telegram_id else "payment.credit_paid",
             actor_telegram_id=admin_telegram_id or user.telegram_id,
             target_type="payment", target_id=payment.id,

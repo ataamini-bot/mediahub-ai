@@ -5,7 +5,9 @@ from app.models.admin import (
     AdminRoleAssignment,
     AdminRolePermission,
 )
+from app.models.affiliate import Affiliate, AffiliateSettlement, Commission, Referral
 from app.models.app_setting import ApplicationSetting
+from app.models.source_request import SourceRequest
 from app.models.audit_log import AuditLog
 from app.models.bot_experience import (
     HomeButton,
@@ -14,7 +16,9 @@ from app.models.bot_experience import (
     SupportTicket,
     SupportTicketEvent,
 )
+from app.models.public_output import PublicOutput
 from app.models.cover_request import CoverRequest
+from app.models.media_tool import MediaToolRequest
 from app.models.download_job import DownloadJob, DownloadJobStatus
 from app.models.payment import Payment, PaymentStatus
 from app.models.payment_order import PaymentOrder
@@ -29,6 +33,7 @@ from app.models.credit import CreditAccount, CreditEntry, CreditNotice
 from app.models.coupon import Coupon, CouponUse, CouponAction
 
 __all__ = [
+    "Affiliate", "AffiliateSettlement", "Commission", "Referral",
     "Coupon", "CouponUse", "CouponAction",
     "AdminAccount",
     "AdminPermission",

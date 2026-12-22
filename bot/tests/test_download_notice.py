@@ -169,6 +169,27 @@ def test_user_guidance(notice):
 
 
 @pytest.mark.asyncio
+async def test_redownload_preserves_ig_notification_and_does_not_duplicate_status(notice, monkeypatch):
+    from unittest.mock import Mock
+    bot = cb("download_again:12")
+    status = SimpleNamespace(edit_text=AsyncMock())
+    bot.message.answer.return_value = status
+    url = "https://www.instagram.com/reel/123/"
+    main.get_download_job.return_value = {"status": "completed", "source_url": url}
+    monkeypatch.setattr(main, "get_media_info", AsyncMock(return_value={}))
+    monkeypatch.setattr(main, "_download_actions_allowed", AsyncMock(return_value=True))
+    main.create_download_job.side_effect = BackendAPIError(
+        status_code=503, detail={"code": "instagram_rate_limited", "retry_after": 15})
+    monkeypatch.setattr(main.instagram_alerts, "report", Mock())
+    await main.download_again_callback(bot)
+    main.instagram_alerts.report.assert_called_once_with("instagram_rate_limited", "admission",
+                                                         retry_after=15, job_id=None)
+    bot.message.answer.assert_awaited_once()
+    status.edit_text.assert_awaited_once()
+    assert "instagram_rate_limited" not in status.edit_text.await_args.args[0]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["entitlement", "upload"])
 async def test_upload_keeps_server_details_private(notice, monkeypatch, tmp_path, stage):
     message = SimpleNamespace(from_user=SimpleNamespace(id=42), bot=object(), answer=AsyncMock())
@@ -226,3 +247,45 @@ async def test_ordinary_format_retry_remains_available(notice, monkeypatch):
     finally:
         for key in set(PENDING_SELECTIONS) - before:
             PENDING_SELECTIONS.pop(key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["submission", "poll", "worker"])
+async def test_music_download_verification_never_sends_a_file(notice, monkeypatch, stage):
+    from uuid import uuid4
+
+    from app.handlers import media_tools
+
+    message = SimpleNamespace(answer=AsyncMock(), edit_text=AsyncMock(), video=None)
+    message.answer.return_value = message
+    monkeypatch.setattr(media_tools, "access", AsyncMock(return_value=True))
+    monkeypatch.setattr(conversion, "_download_runtime", {
+        "wait_for_download": main.wait_for_download,
+        "send_downloaded_file": main.send_downloaded_file,
+    })
+    post = AsyncMock(return_value={"id": 99})
+    monkeypatch.setattr(media_tools, "_payment_request", post)
+    if stage == "submission":
+        post.side_effect = BackendAPIError(status_code=403, detail={"message": RAW})
+    elif stage == "poll":
+        main.get_download_job.side_effect = RuntimeError(RAW)
+    else:
+        main.get_download_job.return_value = {"status": "failed", "error_message": RAW}
+    row = {"kind": "music", "status": "completed", "result": {"candidates": [{"duration": 120}]}}
+    await media_tools.run_track_download(message, 42, uuid4().hex, 0, "mp3", row=row)
+    final = message.answer if stage == "submission" else message.edit_text
+    assert final.await_args.args[0] == notice
+    post.assert_awaited_once()
+    main.send_downloaded_file.assert_not_awaited()
+    assert not media_tools._song_downloads_in_progress
+
+
+@pytest.mark.asyncio
+async def test_music_recognition_reports_verification_without_an_extractor_error(notice):
+    from app.handlers import media_tools
+
+    message = SimpleNamespace(answer=AsyncMock(), edit_text=AsyncMock(), video=None)
+    row = {"kind": "music", "status": "failed", "error_code": "youtube_human_check"}
+    await media_tools.show_result(message, 42, "unused", row)
+    body = message.edit_text.await_args.args[0]
+    assert body == notice.replace("<b>", "").replace("</b>", "")
