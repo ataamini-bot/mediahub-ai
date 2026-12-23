@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Standalone MediaHub diagnostic for https://tunelio.dev/docs/.
 
-Run with --credits-only or --live in a Linux SSH terminal. No app imports,
+Use --status without an account. Run --credits-only or --live in an SSH
+terminal. A live test first checks the public status feed. No app imports,
 settings, Telegram calls, retries, or persistent secrets. The only test media
 is Big Buck Bunny (Blender Foundation, CC BY, https://peach.blender.org/about/).
 Use only where this test is permitted. A passing result is for this sample only.
 """
 import contextlib
+from email.utils import parsedate_to_datetime
 import getpass
 import http.client
 import json
@@ -25,6 +27,9 @@ import urllib.parse
 import warnings
 
 HOST = "tunelio.dev"
+STATUS_HOST = "status.tunelio.dev"
+SERVICES = ("ready", "info", "create", "tunnel")
+STATES = ("OK", "DEGRADED", "DISRUPTION")
 SAMPLE = "https://www.youtube.com/watch?v=YE7VzlLtp-4"
 LIMIT = 64 * 1024 * 1024
 COST = 6 + 10
@@ -56,6 +61,58 @@ class Failure(Exception):
     """Only locally defined, non-sensitive labels are printed."""
 
 
+class HTTPFailure(Failure):
+    """Keep the original code even for malformed or non-JSON error bodies."""
+
+    def __init__(self, response):
+        super().__init__(f"HTTP_{int(response.status)}")
+        self.details = []
+        self.retry_after = response.getheader("Retry-After")
+        if self.retry_after:
+            delay = self.retry_after.strip()
+            if re.fullmatch(r"[0-9]{1,8}", delay):
+                self.details.append(f"RETRY_AFTER_SEC={int(delay)}")
+            else:
+                try:
+                    deadline = parsedate_to_datetime(delay)
+                    if deadline.tzinfo is not None:
+                        seconds = max(0, math.ceil(deadline.timestamp() - time.time()))
+                        self.details.append(f"RETRY_AFTER_SEC={seconds}")
+                except (ValueError, TypeError, OverflowError, OSError):
+                    pass
+        # Never echo upstream text, identifiers, signed URLs or headers.
+        if response.status >= 400:
+            self.details.append("DETAIL=" + error_detail(response))
+
+
+def error_detail(response):
+    if "text/html" in response.getheader("Content-Type", "").lower():
+        return "HTML"
+    try:
+        raw = response.read(8193)
+        if not raw:
+            return "EMPTY"
+        if raw.lstrip().startswith(b"<"):
+            return "HTML"
+        body = json.loads(raw) if len(raw) <= 8192 else None
+    except (ValueError, RecursionError, OSError, http.client.HTTPException):
+        return "UNREADABLE"
+    if not isinstance(body, dict):
+        return "UNKNOWN"
+    message = " ".join(body[k].lower() for k in ("status", "detail", "error", "message")
+                       if isinstance(body.get(k), str))
+    for label, markers in (
+        ("MAINTENANCE", ("maintenance",)),
+        ("RATE_LIMIT", ("rate limit", "rate_limit", "too many requests")),
+        ("UPSTREAM", ("upstream", "youtube changed", "changes on youtube")),
+        ("VERIFICATION", ("sign in", "verification", "not a bot")),
+        ("TEMPORARY", ("temporar", "try again", "service unavailable", "overload")),
+    ):
+        if any(marker in message for marker in markers):
+            return label
+    return "JSON"
+
+
 def require(condition, label):
     if not condition:
         raise Failure(label)
@@ -77,7 +134,10 @@ def timeout_handler(*_):
 @contextlib.contextmanager
 def request(host, target, key=None):
     """Direct verified HTTPS. No redirect, proxy, cookies or automatic retries."""
-    headers = {"Accept-Encoding": "identity", "User-Agent": "MediaHub-Tunelio-Probe/1.0"}
+    headers = {"Accept-Encoding": "identity", "User-Agent": "MediaHub-Tunelio-Probe/1.1"}
+    if host == STATUS_HOST:
+        require(key is None and target == "/status.json", "UNSAFE_STATUS_TARGET")
+        headers.update({"Accept": "application/json", "Cache-Control": "no-cache"})
     if key is not None:
         require(host == HOST and target.partition("?")[0] in {"/credits", "/info", "/create"},
                 "UNSAFE_AUTH_TARGET")
@@ -86,12 +146,12 @@ def request(host, target, key=None):
     context.load_default_certs()
     conn = http.client.HTTPSConnection(host, timeout=35, context=context)
     previous = signal.signal(signal.SIGALRM, timeout_handler)
-    signal.alarm(55 if key is not None else 150)
+    signal.alarm(12 if host == STATUS_HOST else (55 if key is not None else 150))
     try:
         conn.request("GET", target, headers=headers)
         with conn.getresponse() as response:
             if response.status != 200:
-                raise Failure("HTTP_" + str(int(response.status)))
+                raise HTTPFailure(response)
             yield response
     finally:
         signal.alarm(0)
@@ -99,16 +159,49 @@ def request(host, target, key=None):
         conn.close()
 
 
+def read_json(response):
+    raw = response.read(1024 * 1024 + 1)
+    require(len(raw) <= 1024 * 1024, "RESPONSE_TOO_LARGE")
+    try:
+        body = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise Failure("INVALID_JSON") from None
+    require(isinstance(body, dict), "INVALID_RESPONSE")
+    return body
+
+
+def service_status():
+    """Only trust a recent observation for each step of the video path."""
+    try:
+        with request(STATUS_HOST, "/status.json") as response:
+            data = read_json(response)
+        checked = data.get("checked")
+        require(type(checked) is int, "INVALID_TIMESTAMP")
+        # Tunelio marks checks older than three minutes as unknown.
+        require(-30 <= time.time() - checked <= 180, "STALE_OR_CLOCK_SKEW")
+        rows = data.get("rows")
+        require(isinstance(rows, dict), "MISSING_SERVICES")
+        states = {}
+        for name in SERVICES:
+            row = rows.get(name)
+            require(isinstance(row, dict), "MISSING_SERVICE")
+            state = row.get("state")
+            require(type(state) is int and 0 <= state < len(STATES), "INVALID_STATE")
+            states[name] = STATES[state] if row.get("recent") is True else "UNKNOWN"
+        result = "READY" if all(s == "OK" for s in states.values()) else "WAIT"
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(checked))
+        print(f"TUNELIO={result} API={states['ready']} INFO={states['info']} "
+              f"CREATE={states['create']} TUNNEL={states['tunnel']} CHECKED_UTC={stamp}")
+        return checked if result == "READY" else None
+    except Exception as exc:
+        print("TUNELIO=UNKNOWN REASON=" + error_label(exc))
+        return None
+
+
 def api(key, endpoint, **params):
     target = endpoint + ("?" + urllib.parse.urlencode(params) if params else "")
     with request(HOST, target, key) as response:
-        raw = response.read(1024 * 1024 + 1)
-        require(len(raw) <= 1024 * 1024, "RESPONSE_TOO_LARGE")
-        try:
-            body = json.loads(raw)
-        except (ValueError, UnicodeError):
-            raise Failure("INVALID_JSON") from None
-        require(isinstance(body, dict), "INVALID_RESPONSE")
+        body = read_json(response)
         require(body.get("status", "ok") == "ok", "API_ERROR")
         # Stop if another key on the same account has spent the remaining budget.
         remaining = response.getheader("X-Credits-Remaining")
@@ -252,9 +345,16 @@ def error_label(exc):
     return "FAILED"
 
 
-def run(live):
+def run(live, *, status_only=False):
     stage, refresh = "KEY", False
     try:
+        if live or status_only:
+            checked = service_status()
+            if status_only:
+                return 0 if checked is not None else 2
+            if checked is None:
+                print("TEST=SKIPPED VERIFIED=NONE")
+                return 2
         key = read_key()
         stage = "CREDITS"
         before, plan = balance(key)
@@ -269,6 +369,10 @@ def run(live):
         if input("Type YES for one authorized test, or Enter to cancel: ").strip().upper() != "YES":
             print("TEST=CANCELLED")
             return 0
+        # The operator may have left the terminal at either prompt.
+        if not -30 <= time.time() - checked <= 180 and service_status() is None:
+            print("TEST=SKIPPED VERIFIED=NONE")
+            return 2
         started = time.monotonic()
         stage, refresh = "INFO", True
         duration, quality, options = select_video(api(key, "/info", url=SAMPLE))
@@ -300,6 +404,12 @@ def run(live):
         if label == "HTTP_429" or (stage != "DOWNLOAD" and label in ("HTTP_401", "HTTP_403")):
             refresh = False
         print(f"{stage}={label} VERIFIED=NONE")
+        if isinstance(exc, HTTPFailure):
+            if exc.details:
+                print(" ".join(exc.details))
+            if refresh and exc.retry_after:
+                refresh = False
+                print("CREDITS_AFTER=NOT_QUERIED")
         return 1
     finally:
         if refresh:
@@ -311,7 +421,7 @@ def run(live):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["--live"], ["--credits-only"]):
-        sys.exit("Usage: python3 -IBu tunelio_probe.py --live | --credits-only")
+    if sys.argv[1:] not in (["--live"], ["--credits-only"], ["--status"]):
+        sys.exit("Usage: python3 -IBu tunelio_probe.py --status | --live | --credits-only")
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    sys.exit(run(sys.argv[1] == "--live"))
+    sys.exit(run(sys.argv[1] == "--live", status_only=sys.argv[1] == "--status"))

@@ -1,5 +1,6 @@
 """Offline checks. No Tunelio account, Docker daemon or network required."""
 import contextlib
+from email.utils import formatdate
 import io
 import json
 from pathlib import Path
@@ -8,6 +9,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import warnings
 from unittest.mock import patch
@@ -38,10 +40,22 @@ def credits(n):
     return Response({"credits": n, "plan": "trial"})
 
 
+def status_data(**states):
+    rows = {name: {"state": 0, "recent": True} for name in ("ready", "info", "create", "tunnel")}
+    for name, state in states.items():
+        rows[name] = {"state": state, "recent": True}
+    return {"checked": int(time.time()), "rows": rows}
+
+
 class TestProbe(unittest.TestCase):
-    def flow(self, responses, live=True, answer="YES", check=None, preflight=None):
+    def flow(self, responses, live=True, answer="YES", check=None, preflight=None,
+             status_only=False, public=None):
         self.calls = []
         calls = self.calls
+        self.public_calls = []
+        public_calls = self.public_calls
+        if public is None:
+            public = [Response(status_data())]
 
         class Connection:
             def __init__(self, host, timeout, context):
@@ -49,9 +63,14 @@ class TestProbe(unittest.TestCase):
                 self.host = host
 
             def request(self, method, path, headers):
-                calls.append((self.host, method, path, headers))
+                if self.host == "status.tunelio.dev":
+                    public_calls.append((method, path, headers))
+                else:
+                    calls.append((self.host, method, path, headers))
 
             def getresponse(self):
+                if self.host == "status.tunelio.dev":
+                    return public.pop(0)
                 return responses.pop(0)
 
             def close(self):
@@ -59,18 +78,104 @@ class TestProbe(unittest.TestCase):
 
         out = io.StringIO()
         with (patch.object(probe.http.client, "HTTPSConnection", Connection),
-              patch.object(probe, "read_key", return_value=KEY),
-              patch.object(probe, "preflight", return_value=IMAGE, side_effect=preflight),
+              patch.object(probe, "read_key", return_value=KEY) as read_key,
+              patch.object(probe, "preflight", return_value=IMAGE, side_effect=preflight) as docker,
               patch("builtins.input", return_value=answer),
               patch.object(probe, "verify", side_effect=check) as verify,
               contextlib.redirect_stdout(out), contextlib.redirect_stderr(out)):
-            self.rc = probe.run(live)
+            self.rc = probe.run(live, status_only=status_only)
+        self.key_reads = read_key.call_count
+        self.docker_checks = docker.call_count
+        for method, path, headers in public_calls:
+            self.assertEqual((method, path), ("GET", "/status.json"))
+            self.assertNotIn("Authorization", headers)
+            self.assertNotIn(KEY, repr(headers))
         self.verified = verify.call_count
         self.paths = [urlsplit(item[2]).path for item in calls]
         self.assertNotIn(KEY, out.getvalue())
         self.assertNotIn("private-test-link", out.getvalue())
         self.assertNotIn(INFO["title"], out.getvalue())
         return out.getvalue()
+
+    def test_public_status_only_and_credits_only_are_independent(self):
+        out = self.flow([], live=False, status_only=True, public=[Response(status_data(web=2))])
+        self.assertIn("TUNELIO=READY", out)
+        self.assertEqual(self.rc, 0)
+        self.assertEqual((self.key_reads, self.docker_checks, self.paths), (0, 0, []))
+        self.assertEqual(len(self.public_calls), 1)
+        self.flow([credits(100)], live=False, public=[])
+        self.assertEqual(self.public_calls, [])
+        self.assertEqual(self.paths, ["/credits"])
+
+    def test_disruption_snapshot_stops_before_prompt_or_docker(self):
+        snapshot = status_data(ready=2, info=0, create=1, tunnel=0)
+        snapshot.update(checked=1798005222, generated=1798005251, state=2)
+        with patch.object(probe.time, "time", return_value=1798005251):
+            out = self.flow([], public=[Response(snapshot)])
+        self.assertIn("TUNELIO=WAIT API=DISRUPTION INFO=OK CREATE=DEGRADED TUNNEL=OK", out)
+        self.assertIn("TEST=SKIPPED VERIFIED=NONE", out)
+        self.assertEqual(self.rc, 2)
+        self.assertEqual((self.key_reads, self.docker_checks, self.paths), (0, 0, []))
+
+    def test_each_needed_service_must_be_operational(self):
+        for name in ("ready", "info", "create", "tunnel"):
+            for state in (1, 2, -1, 99, None, False, "0"):
+                with self.subTest(name=name, state=state):
+                    out = self.flow([], public=[Response(status_data(**{name: state}))])
+                    self.assertNotIn("TUNELIO=READY", out)
+                    self.assertEqual((self.rc, self.key_reads, self.paths), (2, 0, []))
+        missing = status_data()
+        missing["rows"]["info"]["recent"] = False
+        self.assertIn("INFO=UNKNOWN", self.flow([], public=[Response(missing)]))
+        self.assertEqual(self.key_reads, 0)
+
+    def test_bad_or_old_status_never_reaches_billed_endpoint(self):
+        now = int(time.time())
+        for response in (Response(dict(status_data(), checked=now - 181)),
+                         Response(dict(status_data(), checked=now + 90)),
+                         Response(dict(status_data(), checked=True)), Response({}),
+                         Response({"checked": now, "rows": {}}), Response(b"not-json"),
+                         Response({"status": KEY}, 503), Response({}, 302, Location=LINK)):
+            out = self.flow([], public=[response])
+            self.assertIn("TUNELIO=UNKNOWN", out)
+            self.assertEqual(len(self.public_calls), 1)
+            self.assertEqual((self.key_reads, self.docker_checks, self.paths), (0, 0, []))
+
+    def test_stale_status_after_delayed_confirmation_is_rechecked(self):
+        now = int(time.time())
+        first = Response(dict(status_data(), checked=now))
+        later = Response(dict(status_data(info=2), checked=now + 185))
+        with patch.object(probe.time, "time", side_effect=[now, now + 185, now + 185]):
+            out = self.flow([credits(100)], public=[first, later])
+        self.assertIn("TEST=SKIPPED", out)
+        self.assertEqual(self.paths, ["/credits"])
+        self.assertEqual(len(self.public_calls), 2)
+
+    def test_info_503_keeps_stage_reports_retry_delay_and_stops(self):
+        now = int(time.time())
+        for delay in ("45", formatdate(now + 45, usegmt=True)):
+            error = Response({"status": "Temporary failure " + KEY + LINK}, 503,
+                             **{"Retry-After": delay})
+            with patch.object(probe.time, "time", return_value=now):
+                out = self.flow([credits(100), error])
+            self.assertIn("INFO=HTTP_503 VERIFIED=NONE", out)
+            self.assertIn("RETRY_AFTER_SEC=45 DETAIL=TEMPORARY", out)
+            self.assertIn("CREDITS_AFTER=NOT_QUERIED", out)
+            self.assertEqual(self.paths, ["/credits", "/info"])
+
+    def test_no_sensitive_error_body_or_retry_header_is_echoed(self):
+        for body, label in ((b"<html>" + KEY.encode(), "HTML"),
+                            ({"status": "Server maintenance " + KEY}, "MAINTENANCE"),
+                            ({"detail": "upstream " + LINK}, "UPSTREAM"),
+                            ({"message": KEY + LINK}, "JSON"),
+                            (b"", "EMPTY"), (b"{", "UNREADABLE")):
+            out = self.flow([credits(100), Response(body, 503), credits(100)])
+            self.assertIn("DETAIL=" + label, out)
+            self.assertIn("BALANCE_DELTA=0", out)
+            self.assertEqual(self.paths, ["/credits", "/info", "/credits"])
+        out = self.flow([credits(100), Response({}, 503, **{"Retry-After": KEY})])
+        self.assertNotIn("RETRY_AFTER_SEC=", out)
+        self.assertEqual(self.paths, ["/credits", "/info"])
 
     def test_complete_run_no_key_or_metadata_leaks(self):
         def check(image, file, seconds, height):
