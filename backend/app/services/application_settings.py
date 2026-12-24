@@ -156,7 +156,10 @@ class ApplicationSettingsService:
         normalized_category = self.normalize_category(category)
 
         if normalized_key.startswith("sources."):
-            from app.services.instagram_backup_config import validate
+            if normalized_key.startswith("sources.tunelio."):
+                from app.services.tunelio_config import validate
+            else:
+                from app.services.instagram_backup_config import validate
             try:
                 value = validate(normalized_key, value, is_sensitive, normalized_category)
             except ValueError as exc:

@@ -3814,6 +3814,9 @@ def download_task(
         format_id = (
             job.format_id
         )
+        backup_job = (isinstance(format_id, str) and format_id.startswith("ytbackup:")
+                      and _is_youtube_url(source_url))
+        owner_id = getattr(job, "user_id", None)
 
         quality = (
             job.quality
@@ -4329,9 +4332,24 @@ def download_task(
             )
 
         # ====================================================
-        # Native full-song source / uploaded conversion
+        # Explicitly selected YouTube backup
         # ====================================================
 
+        elif backup_job:
+            from app.services.youtube_backup import download as download_backup
+            from app.services.tunelio_config import ensure
+            ensure(media_type == "video" and output_format in (None, "mp4") and playlist_index is None)
+            file_path = download_backup(
+                job_id=job_id, user_id=owner_id, url=source_url, format_id=format_id,
+                quality=quality, directory=DOWNLOAD_DIR, maximum=max_download_bytes,
+                progress=progress_hook, check=lambda: _check_job_control(job_id),
+            )
+            file_path = _prepare_requested_output(
+                job_id=job_id, file_path=file_path, media_type=media_type,
+                output_format=output_format, max_download_bytes=max_download_bytes,
+            )
+
+        # Native full-song source / uploaded conversion
         elif media_type == "audio" and source_for_media(source_url):
             download_started = time.monotonic()
             file_path = download_public_music_track(
@@ -4723,6 +4741,7 @@ def download_task(
 
         if (
             limited is None
+            and not backup_job
             and not isinstance(exc, MusicFaError)
             and self.request.retries
             < self.max_retries
@@ -4749,6 +4768,13 @@ def download_task(
         )
 
         _cleanup_uploaded_source(uploaded_source)
+
+        if (not backup_job and media_type == "video" and playlist_index is None
+                and _is_youtube_url(source_url) and owner_id):
+            from app.services.youtube_backup import offer
+            ticket = offer(source_url, exc, user_id=owner_id)
+            if ticket:
+                error_message = "youtube_backup_offered:" + ticket
 
         _set_failed(
             job_id=job_id,

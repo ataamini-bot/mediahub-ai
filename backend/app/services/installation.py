@@ -53,6 +53,8 @@ async def configure(db, payload):
         await clear_restored_outputs(db)
         from app.services.instagram_backup_config import disable_after_restore
         await disable_after_restore(db)
+        from app.services.tunelio_config import disable_after_restore as disable_youtube_backup
+        await disable_youtube_backup(db)
         AuditService(db).record(action="system.database_restored", target_type="database",
             details={"unfinished_jobs_cancelled": result.rowcount, "credit_notices_uncertain": notices,
                      "media_tools_cancelled": tools, **broadcasts})

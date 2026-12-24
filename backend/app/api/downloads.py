@@ -246,6 +246,13 @@ async def get_media_info(
 
     except Exception as exc:
 
+        if playlist_index is None and isinstance(telegram_id, int) and telegram_id > 0:
+            from app.services.youtube_backup import eligible, offer
+            if eligible(url, exc):
+                ticket = await asyncio.to_thread(offer, url, exc, telegram_id=telegram_id)
+                if ticket:
+                    raise HTTPException(503, {"code": "youtube_backup_offered", "ticket": ticket}) from None
+
         raise HTTPException(
             status_code=400,
             detail=(

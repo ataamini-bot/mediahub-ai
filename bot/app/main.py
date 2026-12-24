@@ -89,6 +89,7 @@ from app.handlers.admin_instagram_backup import (
     open_instagram_backup,
     router as admin_instagram_backup_router,
 )
+from app.handlers import youtube_backup
 from app.handlers.admin_experience import (
     router as admin_experience_router,
 )
@@ -210,6 +211,7 @@ dp.message.register(
     Command("igbackup"),
     F.chat.type == "private",
 )
+dp.message.register(youtube_backup.open_panel, Command("ytbackup"), F.chat.type == "private")
 
 dp.include_router(operations_router)
 dp.include_router(customers_router)
@@ -231,6 +233,7 @@ dp.include_router(
     admin_settings_router
 )
 dp.include_router(admin_instagram_backup_router)
+dp.include_router(youtube_backup.router)
 dp.include_router(
     admin_experience_router
 )
@@ -373,6 +376,11 @@ def _public_download_reason(exc: Exception) -> str | None:
 
 
 async def _show_download_problem(message, exc, stage, *, source_url=None, offer_to=None, edit=True):
+    detail = getattr(exc, "detail", None)
+    if (edit and offer_to and stage == "metadata" and isinstance(detail, dict)
+            and detail.get("code") == "youtube_backup_offered"
+            and await youtube_backup.show_offer(message, detail.get("ticket"))):
+        return
     if await _instagram_notice(message, exc, stage, source_url=source_url, offer_to=offer_to, edit=edit):
         return
     text = download_error_text(exc, formatted=True, stage=stage)
@@ -3036,6 +3044,9 @@ async def wait_for_download(
                 _tr("خطای نامشخص")
             )
 
+            if (isinstance(error, str) and error.startswith("youtube_backup_offered:")
+                    and await youtube_backup.show_offer(message, error.partition(":")[2])):
+                return job
             if await _instagram_notice(message, error, "worker", source_url=job.get("source_url"),
                                        job_id=job_id):
                 return job
@@ -3778,9 +3789,12 @@ async def download_again_callback(callback: CallbackQuery) -> None:
             if compatible else ("⏳ <b>Preparing your download…</b>" if english else "⏳ <b>در حال آماده‌سازی دانلود…</b>"),
             parse_mode="HTML",
         )
+        format_id = original.get("format_id")
+        if isinstance(format_id, str) and format_id.startswith("ytbackup:"):
+            format_id = None  # Start again on the primary path. Never replay a paid ticket.
         job = await create_download_job(
             source_url=source_url, telegram_id=callback.from_user.id,
-            format_id=original.get("format_id"), quality=original.get("quality"), media_type=media_type,
+            format_id=format_id, quality=original.get("quality"), media_type=media_type,
             output_format="mp4" if compatible else original.get("output_format"),
             playlist_index=original.get("playlist_index"), estimated_size_bytes=original.get("total_bytes"),
         )
@@ -4979,9 +4993,10 @@ async def _switch_video_picker(
     try:
         if height is None:
             text = "🎬 <b>Choose video quality</b>" if english else "🎬 <b>کیفیت ویدئو را انتخاب کنید</b>"
+            extra = {} if selection.get("youtube_ticket") else dict(
+                audio_token=new_token, cover_token=new_token, description_token=new_token)
             markup = build_quality_keyboard(
-                list(selection["sizes"].items()), new_token, audio_token=new_token, cover_token=new_token,
-                description_token=new_token, language=language,
+                list(selection["sizes"].items()), new_token, language=language, **extra,
             )
         else:
             quality = normalize_quality_label(height)
@@ -5012,6 +5027,19 @@ async def _switch_video_picker(
     if not changed:
         await message.answer("The menu could not be updated. Try your selection again or resend the link."
                              if english else "منو به‌روزرسانی نشد. دوباره انتخاب کنید یا لینک را مجدد بفرستید.")
+
+
+@dp.callback_query(F.data.startswith("ytbackup:"))
+async def youtube_backup_callback(callback: CallbackQuery) -> None:
+    ticket = (callback.data or "").partition(":")[2]
+    if (not isinstance(callback.message, Message) or callback.message.chat.type != "private"
+            or callback.message.chat.id != callback.from_user.id or not re.fullmatch(r"[a-f0-9]{32}", ticket)):
+        await callback.answer()
+        return
+    if not await _download_actions_allowed(callback):
+        await callback.answer()
+        return
+    await youtube_backup.pick(callback, ticket)
 
 
 @dp.callback_query(F.data.startswith("quality:"))
@@ -5171,6 +5199,7 @@ async def _deliver_selected_video(callback, selection, output_format, *, cache_o
                     playlist_index
                 ),
                 estimated_size_bytes=estimated_size,
+                **({"format_id": "ytbackup:" + selection["youtube_ticket"]} if selection.get("youtube_ticket") else {}),
                 **({"cache_only": True} if cache_only else {}),
             )
         )

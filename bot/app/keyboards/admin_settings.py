@@ -31,6 +31,10 @@ def build_runtime_settings_keyboard(
         )
         keyboard_rows.append([InlineKeyboardButton(text=tool_text("backup_title"),
             callback_data="admin:igbackup:open")])
+        from app.middleware.interface import ui_language
+        keyboard_rows.append([InlineKeyboardButton(
+            text="📺 YouTube backup" if ui_language.get() == "en" else "📺 پشتیبان یوتیوب",
+            callback_data="admin:ytbackup:open")])
 
     if can_manage_channels:
         keyboard_rows.append(
