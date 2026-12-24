@@ -49,7 +49,7 @@ def status_data(**states):
 
 class TestProbe(unittest.TestCase):
     def flow(self, responses, live=True, answer="YES", check=None, preflight=None,
-             status_only=False, public=None):
+             status_only=False, public=None, allow_api_warning=False):
         self.calls = []
         calls = self.calls
         self.public_calls = []
@@ -83,7 +83,7 @@ class TestProbe(unittest.TestCase):
               patch("builtins.input", return_value=answer),
               patch.object(probe, "verify", side_effect=check) as verify,
               contextlib.redirect_stdout(out), contextlib.redirect_stderr(out)):
-            self.rc = probe.run(live, status_only=status_only)
+            self.rc = probe.run(live, status_only=status_only, allow_api_warning=allow_api_warning)
         self.key_reads = read_key.call_count
         self.docker_checks = docker.call_count
         for method, path, headers in public_calls:
@@ -116,6 +116,63 @@ class TestProbe(unittest.TestCase):
         self.assertIn("TEST=SKIPPED VERIFIED=NONE", out)
         self.assertEqual(self.rc, 2)
         self.assertEqual((self.key_reads, self.docker_checks, self.paths), (0, 0, []))
+
+    def test_api_only_disruption_requires_explicit_live_option(self):
+        for options in ({}, {"live": False, "status_only": True, "allow_api_warning": True}):
+            out = self.flow([], public=[Response(status_data(ready=2))], **options)
+            self.assertIn("TUNELIO=WAIT API=DISRUPTION INFO=OK CREATE=OK TUNNEL=OK", out)
+            self.assertEqual((self.rc, self.key_reads, self.docker_checks, self.paths), (2, 0, 0, []))
+
+    def test_manual_sample_with_readiness_warning_runs_once_and_checks_delivery(self):
+        for state in (1, 2):
+            out = self.flow([credits(100), Response(INFO), Response(CREATE), Response(b"sample"),
+                             credits(84)], allow_api_warning=True, public=[Response(status_data(ready=state))])
+            self.assertIn("TUNELIO=WARNING", out)
+            self.assertNotIn("TUNELIO=READY", out)
+            self.assertIn("VERIFIED=tunelio", out)
+            self.assertIn("BALANCE_DELTA=16", out)
+            self.assertEqual((self.rc, self.verified), (0, 1))
+            self.assertEqual(self.paths, ["/credits", "/info", "/create", "/tunnel", "/credits"])
+
+    def test_manual_sample_still_requires_confirmation_and_budget(self):
+        for n, answer, expected in [(100, "", "TEST=CANCELLED"), (15, "YES", "INSUFFICIENT_CREDITS")]:
+            out = self.flow([credits(n)], answer=answer, allow_api_warning=True,
+                            public=[Response(status_data(ready=2))])
+            self.assertIn(expected, out)
+            self.assertEqual(self.paths, ["/credits"])
+
+    def test_manual_sample_rejects_bad_media_status_or_unknown_readiness(self):
+        snapshots = [dict(status_data(ready=2), checked=int(time.time()) - 181), status_data(ready=9)]
+        for name in ("ready", "info", "create", "tunnel"):
+            missing = status_data(ready=2)
+            missing["rows"].pop(name)
+            old = status_data(ready=2)
+            old["rows"][name]["recent"] = False
+            snapshots.extend([missing, old])
+            if name != "ready":
+                snapshots.extend(status_data(ready=2, **{name: s}) for s in (1, 2))
+        for data in snapshots:
+            with self.subTest(data=data):
+                out = self.flow([], public=[Response(data)], allow_api_warning=True)
+                self.assertIn("TEST=SKIPPED", out)
+                self.assertEqual((self.rc, self.key_reads, self.docker_checks, self.paths), (2, 0, 0, []))
+
+    def test_manual_sample_rechecks_after_delay_stops_if_create_deteriorates(self):
+        now = int(time.time())
+        first = Response(dict(status_data(ready=2), checked=now))
+        later = Response(dict(status_data(ready=2, create=1), checked=now + 185))
+        with patch.object(probe.time, "time", side_effect=[now, now + 185, now + 185]):
+            out = self.flow([credits(100)], public=[first, later], allow_api_warning=True)
+        self.assertIn("TEST=SKIPPED", out)
+        self.assertEqual(self.paths, ["/credits"])
+
+    def test_manual_sample_503_never_retries_or_reaches_create(self):
+        out = self.flow([credits(100), Response({"status": "Temporary failure " + KEY}, 503),
+                         credits(100)], public=[Response(status_data(ready=2))], allow_api_warning=True)
+        self.assertIn("INFO=HTTP_503 VERIFIED=NONE", out)
+        self.assertIn("BALANCE_DELTA=0", out)
+        self.assertEqual((self.rc, self.verified), (1, 0))
+        self.assertEqual(self.paths, ["/credits", "/info", "/credits"])
 
     def test_each_needed_service_must_be_operational(self):
         for name in ("ready", "info", "create", "tunnel"):

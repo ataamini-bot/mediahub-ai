@@ -2,7 +2,9 @@
 """Standalone MediaHub diagnostic for https://tunelio.dev/docs/.
 
 Use --status without an account. Run --credits-only or --live in an SSH
-terminal. A live test first checks the public status feed. No app imports,
+terminal. --live --allow-api-warning permits a single confirmed sample when
+only API readiness is impaired and info, create and tunnel are all healthy.
+This option never changes the default readiness check. No app imports,
 settings, Telegram calls, retries, or persistent secrets. The only test media
 is Big Buck Bunny (Blender Foundation, CC BY, https://peach.blender.org/about/).
 Use only where this test is permitted. A passing result is for this sample only.
@@ -134,7 +136,7 @@ def timeout_handler(*_):
 @contextlib.contextmanager
 def request(host, target, key=None):
     """Direct verified HTTPS. No redirect, proxy, cookies or automatic retries."""
-    headers = {"Accept-Encoding": "identity", "User-Agent": "MediaHub-Tunelio-Probe/1.1"}
+    headers = {"Accept-Encoding": "identity", "User-Agent": "MediaHub-Tunelio-Probe/1.2"}
     if host == STATUS_HOST:
         require(key is None and target == "/status.json", "UNSAFE_STATUS_TARGET")
         headers.update({"Accept": "application/json", "Cache-Control": "no-cache"})
@@ -170,7 +172,7 @@ def read_json(response):
     return body
 
 
-def service_status():
+def service_status(*, allow_api_warning=False):
     """Only trust a recent observation for each step of the video path."""
     try:
         with request(STATUS_HOST, "/status.json") as response:
@@ -189,10 +191,15 @@ def service_status():
             require(type(state) is int and 0 <= state < len(STATES), "INVALID_STATE")
             states[name] = STATES[state] if row.get("recent") is True else "UNKNOWN"
         result = "READY" if all(s == "OK" for s in states.values()) else "WAIT"
+        # A manual sample can measure actual delivery during a readiness
+        # incident. Missing, stale or degraded media stages always stop it.
+        if (allow_api_warning and states["ready"] in ("DEGRADED", "DISRUPTION")
+                and all(states[name] == "OK" for name in ("info", "create", "tunnel"))):
+            result = "WARNING"
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(checked))
         print(f"TUNELIO={result} API={states['ready']} INFO={states['info']} "
               f"CREATE={states['create']} TUNNEL={states['tunnel']} CHECKED_UTC={stamp}")
-        return checked if result == "READY" else None
+        return checked if result in ("READY", "WARNING") else None
     except Exception as exc:
         print("TUNELIO=UNKNOWN REASON=" + error_label(exc))
         return None
@@ -345,11 +352,11 @@ def error_label(exc):
     return "FAILED"
 
 
-def run(live, *, status_only=False):
+def run(live, *, status_only=False, allow_api_warning=False):
     stage, refresh = "KEY", False
     try:
         if live or status_only:
-            checked = service_status()
+            checked = service_status(allow_api_warning=live and not status_only and allow_api_warning)
             if status_only:
                 return 0 if checked is not None else 2
             if checked is None:
@@ -366,13 +373,16 @@ def run(live, *, status_only=False):
         image = preflight()
         print("SAMPLE=Big Buck Bunny (Blender Foundation, CC BY) " + SAMPLE)
         print(f"MAX_COST={COST} credits (info 6 + create 10). LIMIT_MIB={LIMIT // 1048576}")
+        if allow_api_warning:
+            print("Manual sample only. Successful API calls can cost credits even if delivery fails.")
         if input("Type YES for one authorized test, or Enter to cancel: ").strip().upper() != "YES":
             print("TEST=CANCELLED")
             return 0
         # The operator may have left the terminal at either prompt.
-        if not -30 <= time.time() - checked <= 180 and service_status() is None:
-            print("TEST=SKIPPED VERIFIED=NONE")
-            return 2
+        if not -30 <= time.time() - checked <= 180:
+            if service_status(allow_api_warning=allow_api_warning) is None:
+                print("TEST=SKIPPED VERIFIED=NONE")
+                return 2
         started = time.monotonic()
         stage, refresh = "INFO", True
         duration, quality, options = select_video(api(key, "/info", url=SAMPLE))
@@ -421,7 +431,9 @@ def run(live, *, status_only=False):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["--live"], ["--credits-only"], ["--status"]):
-        sys.exit("Usage: python3 -IBu tunelio_probe.py --status | --live | --credits-only")
+    args = sys.argv[1:]
+    if args not in (["--live"], ["--live", "--allow-api-warning"], ["--credits-only"], ["--status"]):
+        sys.exit("Usage: mediahub-tunelio-probe --status | --live [--allow-api-warning] | --credits-only")
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    sys.exit(run(sys.argv[1] == "--live", status_only=sys.argv[1] == "--status"))
+    sys.exit(run(args[0] == "--live", status_only=args[0] == "--status",
+                 allow_api_warning="--allow-api-warning" in args))
