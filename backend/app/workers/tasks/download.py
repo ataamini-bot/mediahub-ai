@@ -1597,6 +1597,9 @@ def _check_job_control(
             f"Download job {job_id} expired"
         )
 
+    from app.services.disk_guard import require_space
+    require_space(DOWNLOAD_DIR)
+
 
 # ============================================================
 # Database - live stats
@@ -2538,6 +2541,8 @@ def _normalize_video_for_compatibility(
             "-map", "0:v:0", "-map", "0:a:0?", *video_options, *audio_options,
             "-movflags", "+faststart", "-f", "mp4", str(temporary),
         ]
+        from app.services.disk_guard import require_space
+        require_space(DOWNLOAD_DIR, needed=min(max_download_bytes, source_size*2))
         result = subprocess.run(command, capture_output=True, text=True)
         if result.returncode:
             raise RuntimeError("iOS video normalization failed: " + result.stderr.strip()[-2000:])
@@ -3849,11 +3854,6 @@ def download_task(
             f"{job_id} cannot start"
         )
 
-    DOWNLOAD_DIR.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
-
     # Upload-based conversion jobs keep the staged source outside the
     # job-id glob until conversion succeeds.  Keep a reference so every
     # terminal path can remove it without ever touching an arbitrary path.
@@ -4303,6 +4303,7 @@ def download_task(
         _check_job_control(
             job_id
         )
+        DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
         # ====================================================
         # Image
@@ -4680,7 +4681,9 @@ def download_task(
 
     except Exception as exc:
 
-        limited = rate_limit_error(exc, source_url)
+        from app.services.disk_guard import CODE as DISK_CODE, is_pressure
+        disk_busy = is_pressure(exc)
+        limited = None if disk_busy else rate_limit_error(exc, source_url)
         error_message = (
             str(
                 limited or exc
@@ -4728,6 +4731,17 @@ def download_task(
                 f"Download job "
                 f"{job_id} stopped"
             )
+
+        if disk_busy:
+            # Do not retry or consume a fallback reservation for a local disk issue.
+            try:
+                _cleanup_job_files(job_id)
+                _cleanup_uploaded_source_reference(source_url)
+            except OSError:
+                # The normal terminal sweeper will retry cleanup.
+                pass
+            _set_failed(job_id, DISK_CODE)
+            return f"Download job {job_id} stopped: {DISK_CODE}"
 
         print(
             "Download job "

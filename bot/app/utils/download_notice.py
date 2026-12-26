@@ -28,6 +28,10 @@ def source_notice(error: object, language: str, *, formatted: bool = False, stag
     english = language == "en"
     detail = getattr(error, "detail", error)
     code = detail.get("code") if isinstance(detail, dict) else detail
+    from app.utils.disk_guard import is_pressure
+    if code == "media_disk_busy" or is_pressure(error):
+        return ("⏳ The server is temporarily busy. Please try again later." if english else
+                "⏳ ظرفیت سرور موقتاً تکمیل شده است. لطفاً کمی بعد دوباره تلاش کنید.")
     if code == "media_rate_limited":
         try:
             wait = min(60, max(1, int(detail["retry_after"])))

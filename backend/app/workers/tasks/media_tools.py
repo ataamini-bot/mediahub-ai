@@ -13,6 +13,7 @@ from app.services.media_tool_config import read_worker_config, provider_configur
 from app.services.media_tool_files import folder, input_file, remove_files
 from app.services.media_tool_providers import ToolError, automatic_song_candidate, find_full_tracks, recognize_music
 from app.services.media_tool_preview import prepare_preview
+from app.services.disk_guard import require_space, is_pressure, CODE as DISK_CODE
 from app.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -74,6 +75,7 @@ def run_tool(request_id):
             logger.info("Music link recognition reused")
             identity_cache.record("link_hit")
         else:
+            require_space()
             if kind == "music" and options.get("source_url"):
                 from app.services.media_tool_links import fetch_music_link
                 started = time.monotonic()
@@ -83,6 +85,7 @@ def run_tool(request_id):
             else:
                 source = input_file(telegram_id, request_id, kind)
             if kind == "music":
+                require_space()
                 preview = prepare_preview(source)
                 if preview:
                     with WorkerSessionLocal() as db:
@@ -99,6 +102,7 @@ def run_tool(request_id):
                                 identity_cache.upload_key(source, config["provider"], telegram_id))
                 result = identity_cache.read(identity_key)
                 if result is None:
+                    require_space()
                     identity_cache.record("recognition_attempt")
                     result = recognize_music(source, config["token"], provider=config["provider"],
                                              check_cancelled=lambda: ensure_request_active(request_id))
@@ -121,9 +125,9 @@ def run_tool(request_id):
         error = exc.code
     except SoftTimeLimitExceeded:
         error = "provider_uncertain"
-    except Exception:
+    except Exception as exc:
         # Do not log provider responses, credentials, photo bytes or file paths.
-        error = "tool_failed"
+        error = DISK_CODE if is_pressure(exc) else "tool_failed"
     finally:
         link_cache.release(cache_key, cache_owner)
         remove_files(telegram_id, request_id, keep_preview=bool(preview))

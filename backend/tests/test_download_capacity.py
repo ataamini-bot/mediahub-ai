@@ -336,3 +336,70 @@ async def test_rate_limited_reel_offers_only_confirmed_variants_and_rechecks_at_
         assert not await db.scalar(select(DownloadJob.id).where(
             DownloadJob.user_id.in_([traffic.users[2].id, traffic.users[3].id])))
     assert traffic.queued.call_count == queued
+
+
+@pytest.mark.asyncio
+async def test_disk_pressure_blocks_new_jobs_but_allows_confirmed_cache(traffic, monkeypatch):
+    from app.services import disk_guard
+    leader = await request(traffic, 0)
+    await publish(traffic, leader.id)
+    monkeypatch.setattr(disk_guard, "require_space", Mock(side_effect=disk_guard.DiskPressure()))
+    hit = await request(traffic, 1)
+    assert hit.status == Status.COMPLETED and hit.telegram_file_id
+    before = traffic.queued.call_count
+    with pytest.raises(disk_guard.DiskPressure):
+        await request(traffic, 2, source_url=traffic.url.replace("/Test", "/Other"))
+    assert traffic.queued.call_count == before
+    async with AsyncSessionLocal() as db:
+        assert await db.scalar(select(func.count(DownloadJob.id)).where(
+            DownloadJob.user_id == traffic.users[2].id)) == 0
+    monkeypatch.setattr(disk_guard, "require_space", Mock())
+    recovered = await request(traffic, 2, source_url=traffic.url.replace("/Test", "/Other"))
+    assert recovered.status == Status.PENDING and traffic.queued.call_count == before+1
+
+
+@pytest.mark.asyncio
+async def test_worker_stops_on_disk_pressure_without_retries_or_unrelated_deletion(traffic, monkeypatch, tmp_path):
+    from app.services import disk_guard
+    from app.workers.tasks import download
+    job = await request(traffic, 0)
+    monkeypatch.setattr(download, "DOWNLOAD_DIR", tmp_path)
+    partial = tmp_path / f"{job.id}.mp4.part"
+    partial.write_bytes(b"synthetic partial")
+    unrelated = tmp_path / "another_job.mp4"
+    unrelated.write_bytes(b"other synthetic data")
+    monkeypatch.setattr(disk_guard, "require_space", Mock(side_effect=disk_guard.DiskPressure()))
+    monkeypatch.setattr(download, "_download_social_image", Mock(side_effect=AssertionError("Must not fetch")))
+    monkeypatch.setattr(download.download_task, "retry", Mock(side_effect=AssertionError("Must not retry")))
+    assert "media_disk_busy" in download.download_task.run(job.id)
+    assert not partial.exists() and unrelated.exists()
+    async with AsyncSessionLocal() as db:
+        fresh = await db.get(DownloadJob, job.id)
+        assert fresh.status == Status.FAILED and fresh.error_message == disk_guard.CODE
+
+
+@pytest.mark.asyncio
+async def test_music_worker_disk_pressure_never_contacts_provider(traffic, monkeypatch, tmp_path):
+    from app.models.media_tool import MediaToolRequest
+    from app.services import disk_guard, media_tool_files, music_link_cache, media_tool_links
+    from app.workers.tasks import media_tools
+    request_id=uuid4()
+    async with AsyncSessionLocal() as db:
+        db.add(MediaToolRequest(id=request_id, user_id=traffic.users[0].id, kind="music", status="pending",
+                                options={"source_url":traffic.url}))
+        await db.commit()
+    monkeypatch.setattr(media_tool_files,"root",lambda:tmp_path)
+    monkeypatch.setattr(media_tools,"read_worker_config",lambda *_:{"enabled":True,"provider":"shazamio","token":""})
+    monkeypatch.setattr(music_link_cache,"key",lambda *_:None)
+    monkeypatch.setattr(media_tools,"require_space",Mock(side_effect=disk_guard.DiskPressure()))
+    fetch=Mock(side_effect=AssertionError("Must not fetch"))
+    recognize=Mock(side_effect=AssertionError("Must not recognize"))
+    monkeypatch.setattr(media_tool_links,"fetch_music_link",fetch)
+    monkeypatch.setattr(media_tools,"recognize_music",recognize)
+    media_tools.run_tool.run(str(request_id))
+    fetch.assert_not_called(); recognize.assert_not_called()
+    async with AsyncSessionLocal() as db:
+        fresh=await db.get(MediaToolRequest,request_id)
+        assert fresh.status=="failed" and fresh.error_code==disk_guard.CODE
+        await db.delete(fresh)
+        await db.commit()

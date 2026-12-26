@@ -4513,6 +4513,9 @@ async def _download_cover_file(
     entirely in Bot memory.
     """
 
+    from app.utils.disk_guard import require_space
+    require_space(DOWNLOAD_DIR)
+
     timeout = aiohttp.ClientTimeout(
         total=90,
         connect=20,
@@ -4577,6 +4580,8 @@ async def _download_cover_file(
                         "Cover image is too large"
                     )
 
+                require_space(DOWNLOAD_DIR, needed=content_length or 0)
+
                 suffix = _cover_extension(
                     str(
                         response.url
@@ -4610,6 +4615,7 @@ async def _download_cover_file(
                                     "Cover image is too large"
                                 )
 
+                            require_space(DOWNLOAD_DIR, needed=len(chunk))
                             destination.write(
                                 chunk
                             )

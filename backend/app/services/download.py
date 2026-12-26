@@ -2704,6 +2704,9 @@ class DownloadService:
         from app.services.download_capacity import prepare_job, publish_job
         needs_worker = await prepare_job(self.session, job, entitlement, cache_only=cache_only)
         if needs_worker:
+            # Cached Telegram references need no new disk writes.
+            from app.services.disk_guard import require_space
+            await asyncio.to_thread(require_space, needed=estimated_size_bytes or 0)
             if blocked:
                 raise blocked
             await publish_job(self.session, job, entitlement.priority_processing)

@@ -6,7 +6,7 @@ import asyncio
 import html
 import logging
 import os
-import shutil
+from app.utils.disk_guard import DiskPressure, require_space, is_pressure
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -208,7 +208,11 @@ def _copy_local_file(source: Path, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     if source.resolve() == destination.resolve():
         return
-    shutil.copyfile(source, destination)
+    require_space(destination.parent, needed=source.stat().st_size)
+    with source.open("rb") as src, destination.open("wb") as dst:
+        while chunk := src.read(1024 * 1024):
+            require_space(destination.parent, needed=len(chunk))
+            dst.write(chunk)
 
 
 def _file_is_complete(path: Path, expected_size: int | None = None) -> bool:
@@ -257,7 +261,13 @@ async def _copy_local_telegram_file(
                     release_cached_file(candidate)
                     return True
                 destination.unlink(missing_ok=True)
+            except DiskPressure:
+                destination.unlink(missing_ok=True)
+                raise
             except (OSError, ValueError) as exc:
+                if is_pressure(exc):
+                    destination.unlink(missing_ok=True)
+                    raise DiskPressure() from None
                 logger.warning(
                     "Local Telegram file copy failed for %s: %s",
                     candidate,
@@ -302,6 +312,7 @@ async def _download_via_file_endpoint(
         destination.parent.mkdir(parents=True, exist_ok=True)
         async with aiofiles.open(destination, "wb") as output:
             async for chunk in stream:
+                require_space(destination.parent, needed=len(chunk))
                 await output.write(chunk)
     finally:
         close_stream = getattr(stream, "aclose", None)
@@ -362,6 +373,8 @@ async def _download_telegram_file(
     directly when possible; the Bot API endpoint is used as a safe fallback.
     """
 
+    # Local Bot API may stage its own copy before the Bot copies it.
+    require_space(destination.parent, needed=2*(_expected_size(expected_size) or 0))
     file_info = await bot.get_file(file_id)
     file_path = str(getattr(file_info, "file_path", "") or "").strip()
     if not file_path:
@@ -373,6 +386,7 @@ async def _download_telegram_file(
     if expected_size is None:
         expected_size = _expected_size(getattr(file_info, "file_size", None))
 
+    require_space(destination.parent, needed=expected_size or 0)
     if is_local and await _copy_local_telegram_file(
         bot,
         file_path,
@@ -392,6 +406,9 @@ async def _download_telegram_file(
                 return "download-file"
             destination.unlink(missing_ok=True)
         except Exception as exc:
+            if is_pressure(exc):
+                destination.unlink(missing_ok=True)
+                raise DiskPressure() from None
             logger.warning("Telegram download_file failed for %s: %s", file_path, exc)
             destination.unlink(missing_ok=True)
 
@@ -408,6 +425,8 @@ async def _download_telegram_file(
         raise RuntimeError("Telegram file endpoint returned an incomplete file")
     except Exception as endpoint_error:
         destination.unlink(missing_ok=True)
+        if is_pressure(endpoint_error):
+            raise DiskPressure() from None
         if not is_local:
             raise RuntimeError("Telegram file endpoint download failed") from endpoint_error
         logger.warning(
@@ -429,6 +448,8 @@ async def _download_telegram_file(
         raise RuntimeError("Telegram cloud returned an incomplete file")
     except Exception as cloud_error:
         destination.unlink(missing_ok=True)
+        if is_pressure(cloud_error):
+            raise DiskPressure() from None
         raise RuntimeError(
             "Telegram media download failed through local and cloud fallbacks"
         ) from cloud_error

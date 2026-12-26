@@ -86,6 +86,12 @@ async def submit(db, data):
                 await asyncio.to_thread(check_instagram_access, options["source_url"])
             except InstagramRateLimited as exc:
                 raise MediaToolError(exc.code, 503) from None
+    if not cached_result:
+        from app.services.disk_guard import require_space, DiskPressure
+        try:
+            await asyncio.to_thread(require_space)
+        except DiskPressure as exc:
+            raise MediaToolError(exc.code, 503) from None
     if not cached_result and not cached_identity:
         from app.services.recognition_access import check
         from app.services.media_tool_providers import ToolError

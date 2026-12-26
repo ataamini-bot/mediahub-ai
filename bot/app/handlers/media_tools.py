@@ -79,7 +79,7 @@ def cleanup_tool_state(data):
 
 
 def friendly_error(code):
-    if code == "media_rate_limited":
+    if code in {"media_rate_limited", "media_disk_busy"}:
         return source_notice(code, ui_language.get(), stage="music")
     if verification_required(code):
         return source_notice(code, ui_language.get(), stage="music")
@@ -202,9 +202,10 @@ async def stage_upload(message, state):
         await _download_telegram_file(message.bot, item.file_id, path / "input", expected_size=size, timeout=90)
         if not 0 < (path / "input").stat().st_size <= LIMITS[kind]:
             raise ValueError("File limit exceeded")
-    except Exception:
+    except Exception as exc:
         cleanup_tool_state({"tool_request_id": request_id, "tool_owner": message.from_user.id})
-        await message.answer(text('the_upload_was_not_completed'))
+        from app.utils.disk_guard import is_pressure
+        await message.answer(friendly_error("media_disk_busy") if is_pressure(exc) else text('the_upload_was_not_completed'))
         return
     # The user can leave this form while Telegram is still transferring the
     # file. Never overwrite a newer form or delete its upload on completion.
