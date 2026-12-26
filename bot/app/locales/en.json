@@ -1174,5 +1174,9 @@
   "عمر کش تشخیص عمومی آهنگ": "Public music identity cache TTL",
   "زمان نگهداری اطلاعات تشخیص لینک عمومی (ثانیه)؛ صفر یعنی غیرفعال": "Public recognition metadata retention in seconds; zero disables",
   "ظرفیت کش تشخیص آهنگ": "Music identity cache entries",
-  "حداکثر تعداد رکوردهای اطلاعات تشخیص؛ بدون ذخیره فایل": "Maximum recognition metadata entries; no stored media"
+  "حداکثر تعداد رکوردهای اطلاعات تشخیص؛ بدون ذخیره فایل": "Maximum recognition metadata entries; no stored media",
+  "حد بررسی لینک در دقیقه": "Link checks per minute",
+  "حد درخواست دانلود در دقیقه": "Download requests per minute",
+  "حد درخواست موزیک‌یاب در دقیقه": "Music requests per minute",
+  "سقف فنی برای هر کاربر؛ صفر یعنی غیرفعال (مستقل از سهمیه پلن)": "Technical limit per user; zero disables it (independent of plan quotas)"
 }

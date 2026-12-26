@@ -45,6 +45,7 @@ from app.models.download_job import (
     DownloadJob,
     DownloadJobStatus,
 )
+from app.services.media_spam import enforce as enforce_media_rate
 from app.services.managed_settings import (
     PublicOperationDisabled,
     ensure_public_operation,
@@ -125,6 +126,7 @@ async def create_download(
         get_db
     ),
 ):
+    await enforce_media_rate("download", data.telegram_id)
     service = DownloadService(
         db
     )
@@ -211,6 +213,7 @@ async def get_media_info(
     telegram_id: int | None = Query(default=None, gt=0),
     db: AsyncSession = Depends(get_db),
 ):
+    await enforce_media_rate("metadata", telegram_id)
     try:
 
         await ensure_public_operation(db, "downloads")

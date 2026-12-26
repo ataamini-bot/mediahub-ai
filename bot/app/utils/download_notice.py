@@ -27,6 +27,14 @@ def source_notice(error: object, language: str, *, formatted: bool = False, stag
     """Keep actionable guidance for unavailable content and invalid public links."""
     english = language == "en"
     detail = getattr(error, "detail", error)
+    code = detail.get("code") if isinstance(detail, dict) else detail
+    if code == "media_rate_limited":
+        try:
+            wait = min(60, max(1, int(detail["retry_after"])))
+        except (TypeError, KeyError, ValueError, OverflowError):
+            wait = 60
+        return (f"⏳ Too many requests. Please wait {wait} seconds and try again."
+                if english else f"⏳ تعداد درخواست‌ها زیاد است. لطفاً {wait} ثانیه صبر کنید و دوباره تلاش کنید.")
     if not verification_required(error):
         if isinstance(detail, dict):
             detail = detail.get("message") or detail.get("code")

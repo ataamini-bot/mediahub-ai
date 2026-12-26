@@ -13,6 +13,7 @@ from app.models.media_tool import MediaToolRequest
 from app.services.download_capacity import ACTIVE
 from app.services.media_tools import music_queue_capacity
 from app.services.music_recognition_cache import stats
+from app.services.media_spam import stats as spam_stats
 from app.services.recognition_access import _keys
 from app.services.source_capacity import configuration, storage
 from app.services.admin_notifications import send_admin_notification
@@ -82,7 +83,7 @@ def collect_capacity(thresholds):
     return {"observed_at": now.isoformat(), "window_minutes": REPORT_WINDOW_MINUTES,
             "music": music, "downloads": downloads, "music_errors": errors,
             "shared_active": int(shared_media_active+download_active), "shared_limit": cfg["downloads.queue_limit"],
-            "broker": queue_depths(), "cache_utc_today": stats(), "shazam_cooldown_seconds": cooldown}
+            "broker": queue_depths(), "cache_utc_today": stats(), "anti_spam_utc_today": spam_stats(), "shazam_cooldown_seconds": cooldown}
 
 
 def checks(capacity, thresholds):
@@ -123,6 +124,12 @@ def format_report(states, metrics, capacity):
         lines.append("کش: نامشخص")
     else:
         lines.append(f"کش (UTC امروز): رکورد {cache.get('entries',0)} | تشخیص {cache.get('recognition_attempt',0)} | hit {cache.get('identity_hit',0)+cache.get('link_hit',0)}")
+    spam = capacity.get("anti_spam_utc_today")
+    if spam is not None:
+        if spam.get("available") is False:
+            lines.append("ضداسپم: نامشخص")
+        else:
+            lines.append(f"ضداسپم (UTC امروز؛ درخواست ردشده): لینک {spam.get('metadata',0)} | دانلود {spam.get('download',0)} | موزیک {spam.get('music',0)}")
     if capacity["music_errors"]:
         lines.append("خطاهای ثبت‌شده موزیک‌یاب: " + " | ".join(f"{k}: {v}" for k,v in sorted(capacity["music_errors"].items())))
     return "\n".join(lines)

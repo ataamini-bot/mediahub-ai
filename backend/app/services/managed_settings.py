@@ -104,6 +104,12 @@ MANAGED_SETTINGS: dict[str, ManagedSetting] = {
         default=1000, minimum=250, maximum=10000, label_fa='فاصله درخواست اینستاگرام (میلی\u200cثانیه)', description_fa='حداقل فاصله درخواست\u200cهای اطلاعات به اینستاگرام؛ تضمین رفع محدودیت نیست'),
     "downloads.worker_processes": ManagedSetting(key="downloads.worker_processes", category="downloads", kind="integer",
         default=2, minimum=1, maximum=16, label_fa='پردازشگر دانلود', description_fa='تعداد پردازشگرها؛ اعمال پس از راه\u200cاندازی مجدد سرویس Worker'),
+    "downloads.spam_metadata_per_minute": ManagedSetting(key="downloads.spam_metadata_per_minute", category="downloads", kind="integer",
+        default=20, minimum=0, maximum=120, label_fa="حد بررسی لینک در دقیقه", description_fa="سقف فنی برای هر کاربر؛ صفر یعنی غیرفعال (مستقل از سهمیه پلن)"),
+    "downloads.spam_download_per_minute": ManagedSetting(key="downloads.spam_download_per_minute", category="downloads", kind="integer",
+        default=12, minimum=0, maximum=120, label_fa="حد درخواست دانلود در دقیقه", description_fa="سقف فنی برای هر کاربر؛ صفر یعنی غیرفعال (مستقل از سهمیه پلن)"),
+    "downloads.spam_music_per_minute": ManagedSetting(key="downloads.spam_music_per_minute", category="downloads", kind="integer",
+        default=8, minimum=0, maximum=120, label_fa="حد درخواست موزیک‌یاب در دقیقه", description_fa="سقف فنی برای هر کاربر؛ صفر یعنی غیرفعال (مستقل از سهمیه پلن)"),
     "downloads.music_worker_processes": ManagedSetting(key="downloads.music_worker_processes", category="downloads", kind="integer",
         default=1, minimum=1, maximum=24, label_fa="پردازشگر موزیک‌یاب", description_fa="تعداد پردازشگر موزیک‌یاب؛ اعمال پس از راه‌اندازی مجدد Worker و کنترل حافظه"),
     "downloads.music_queue_limit": ManagedSetting(key="downloads.music_queue_limit", category="downloads", kind="integer",
@@ -227,6 +233,10 @@ MANAGED_SETTINGS: dict[str, ManagedSetting] = {
 
 
 MUSIC_CAPACITY_KEYS = frozenset({
+    "downloads.spam_metadata_per_minute",
+    "downloads.spam_download_per_minute",
+    "downloads.spam_music_per_minute",
+
     "downloads.music_worker_processes", "downloads.music_queue_limit",
     "downloads.music_public_cache_seconds", "downloads.music_cache_entries",
     "downloads.recognition_interval_ms",

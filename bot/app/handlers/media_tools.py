@@ -79,6 +79,8 @@ def cleanup_tool_state(data):
 
 
 def friendly_error(code):
+    if code == "media_rate_limited":
+        return source_notice(code, ui_language.get(), stage="music")
     if verification_required(code):
         return source_notice(code, ui_language.get(), stage="music")
     key = "error_" + str(code)
@@ -272,7 +274,10 @@ async def submit_tool(message, telegram_id, state, request_id, *, edit_message=F
         await _payment_request("POST", "/media-tools", payload=payload)
     except BackendAPIError as exc:
         code = error_code(exc)
-        if code != "backend_unavailable":
+        # A rate-limited replay does not establish that the earlier handoff
+        # failed. Preserve potentially Worker-owned input and status controls.
+        uncertain = code == "backend_unavailable" or (code == "media_rate_limited" and data.get("tool_queued"))
+        if not uncertain:
             cleanup_tool_state({**data, "tool_queued": False})
             await state.clear()
         incident = instagram_code(exc, data.get("tool_source_url"))
@@ -280,7 +285,8 @@ async def submit_tool(message, telegram_id, state, request_id, *, edit_message=F
             instagram_alerts.report(incident, "music")
             await message.answer(friendly_error(incident), parse_mode=None)
             return
-        await message.answer(friendly_error(code), reply_markup=status_keyboard(request_id) if code == "backend_unavailable" else None)
+        notice = source_notice(exc, ui_language.get(), stage="music") if code == "media_rate_limited" else friendly_error(code)
+        await message.answer(notice, reply_markup=status_keyboard(request_id) if uncertain else None)
         return
     if edit_message:
         await message.edit_text(text('request_accepted_processing'), reply_markup=status_keyboard(request_id))
@@ -512,7 +518,8 @@ async def run_track_download(message, telegram_id, request_id, index, output_for
             await message.answer(_download_runtime_function("download_error_text")(exc),
                                  reply_markup=_download_runtime_function("download_error_markup")(exc))
         else:
-            await message.answer(friendly_error(code))
+            notice = source_notice(exc, ui_language.get(), stage="music") if code == "media_rate_limited" else friendly_error(code)
+            await message.answer(notice)
     except asyncio.TimeoutError:
         if stage == "delivery":
             await message.answer(friendly_error("delivery_started"))

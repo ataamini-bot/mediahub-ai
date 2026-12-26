@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.internal_auth import require_internal_api_key
 from app.db.session import get_db
+from app.services.media_spam import enforce as enforce_media_rate
 from app.services.managed_settings import PublicOperationDisabled
 from app.services.media_tool_config import read_config, public_config
 from app.services.media_tool_files import folder, remove_files
@@ -49,6 +50,7 @@ async def configuration(kind: Literal["music"], db: AsyncSession = Depends(get_d
 
 @router.post("")
 async def start(data: ToolSubmit, db: AsyncSession = Depends(get_db)):
+    await enforce_media_rate("music", data.telegram_id)
     try:
         row, created = await submit(db, data)
     except MediaToolError as exc:
@@ -188,6 +190,7 @@ async def download_song(request_id: UUID, data: SongDownload, db: AsyncSession =
     if data.candidate >= len(candidates):
         raise HTTPException(422, {"code": "invalid_candidate"})
     url = candidates[data.candidate]["url"]
+    await enforce_media_rate("download", data.telegram_id)
     row.download_state = "starting"
     row.downloads = {**(row.downloads or {}), selection_key: {"state": "starting"}}
     await db.commit()
