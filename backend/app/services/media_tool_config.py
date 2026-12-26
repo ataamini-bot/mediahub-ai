@@ -1,5 +1,5 @@
 """Opt-in provider configuration. Keys stay encrypted and are never returned."""
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, model_validator
 from typing import Literal
 from sqlalchemy import select
 
@@ -16,8 +16,14 @@ class ToolConfiguration(BaseModel):
     enabled: bool
     provider: Literal["shazamio", "audd"] = "shazamio"
     per_user_daily: int = Field(default=2, ge=1, le=100)
-    global_daily: int = Field(default=30, ge=1, le=10000)
+    global_daily: int = Field(default=30, ge=-1, le=10000)
     token: SecretStr | None = None
+
+    @model_validator(mode="after")
+    def validate_global_limit(self):
+        if self.global_daily == 0 or (self.global_daily == -1 and self.provider != "shazamio"):
+            raise ValueError("Global daily limit must be 1–10000, or -1 for ShazamIO only")
+        return self
 
 
 class PlanToolLimit(BaseModel):

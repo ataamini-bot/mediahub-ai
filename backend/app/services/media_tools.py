@@ -95,11 +95,15 @@ async def submit(db, data):
             raise MediaToolError(exc.code, 503) from None
     from app.services.download_access import quota_day_start_utc, quota_window_start_utc
     timezone_name = await get_managed_setting(db, "quota.timezone")
-    midnight = quota_day_start_utc(timezone_name=timezone_name)
-    totals = await db.execute(select(func.count()).where(
-        MediaToolRequest.kind == data.kind, MediaToolRequest.created_at >= midnight))
-    if totals.scalar_one() >= config["global_daily"]:
-        raise MediaToolError("tool_global_limit", 429)
+    # -1 is an explicit opt-in for ShazamIO, not a bypass of personal quotas,
+    # upstream cooldown or the shared/dedicated queue admission checks below.
+    # Skip the growing global daily COUNT entirely in unlimited mode.
+    if not (config["provider"] == "shazamio" and config["global_daily"] == -1):
+        midnight = quota_day_start_utc(timezone_name=timezone_name)
+        totals = await db.execute(select(func.count()).where(
+            MediaToolRequest.kind == data.kind, MediaToolRequest.created_at >= midnight))
+        if totals.scalar_one() >= config["global_daily"]:
+            raise MediaToolError("tool_global_limit", 429)
     limit, period = await plan_tool_limit(db, user.telegram_id, data.kind, config)
     if limit == 0:
         raise MediaToolError("tool_plan_disabled", 403)

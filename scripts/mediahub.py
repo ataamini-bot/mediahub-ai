@@ -508,7 +508,14 @@ class Console:
                 if not previous.get("token_configured", previous["configured"]) or ask("Replace saved AudD key? yes/no", default="no", pattern=r"yes|no") == "yes":
                     configuration["token"] = ask("AudD API token", secret=True, pattern=r"[^\s]{10,512}")
             configuration["per_user_daily"] = int(ask("Daily attempts per user (1-100, bot quota timezone)", str(previous["per_user_daily"]), pattern=r"[1-9][0-9]?|100"))
-            configuration["global_daily"] = int(ask("Daily attempts for the whole bot (1-10000)", str(previous["global_daily"]), pattern=r"[1-9][0-9]{0,3}|10000"))
+            unlimited = configuration["provider"] == "shazamio"
+            default_daily = previous["global_daily"]
+            if not unlimited and default_daily == -1:
+                default_daily = 30
+            configuration["global_daily"] = int(ask(
+                "Daily attempts for the whole bot (1-10000; -1 unlimited)" if unlimited else
+                "Daily attempts for the whole bot (1-10000)", str(default_daily),
+                pattern=r"-1|[1-9][0-9]{0,3}|10000" if unlimited else r"[1-9][0-9]{0,3}|10000"))
         self.local({"action": "media_tools_configure", "configuration": configuration})
         print("MEDIA_TOOLS=CONFIGURED. The bot reads this setting without a restart.")
 

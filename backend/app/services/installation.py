@@ -75,6 +75,25 @@ async def configure(db, payload):
         raise ValueError("An active superadmin is required")
     if action == "bootstrap":
         return {"bootstrap": True}
+    if action == "music_global_daily":
+        # Root-only console action. Lock the existing public configuration,
+        # audit the change, and preserve provider, per-user cap and token.
+        from app.models.app_setting import ApplicationSetting
+        from app.services.media_tool_config import DEFAULTS, ToolConfiguration
+        row = await db.scalar(select(ApplicationSetting).where(
+            ApplicationSetting.key == "tools.music.config").with_for_update())
+        if row is None or row.is_sensitive or not isinstance(row.value_json, dict):
+            raise ValueError("Configure music recognition first")
+        if type(payload.get("limit")) is not int:
+            raise ValueError("Expected integer daily limit")
+        config = ToolConfiguration.model_validate({
+            **DEFAULTS, **row.value_json, "kind": "music", "global_daily": payload["limit"]
+        }).model_dump(exclude={"kind", "token"})
+        await ApplicationSettingsService(db).set_value(
+            key=row.key, category="tools", value=config, is_sensitive=False,
+            actor_user_id=user.id, actor_telegram_id=telegram_id,
+            description=row.description, expected_version=row.version)
+        return {"configured_daily_limit": config["global_daily"], "provider": config["provider"]}
     if action in {"media_tools_status", "media_tools_configure"}:
         from app.services.media_tool_config import configure_tool, read_config, public_config
         if action == "media_tools_configure":
