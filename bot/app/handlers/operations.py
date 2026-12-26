@@ -33,7 +33,45 @@ LABELS = {
     "monitor.ram_percent": "آستانه RAM (%)", "monitor.cpu_percent": "آستانه CPU (%)",
     "monitor.celery_queue_size": "حد هشدار تعداد صف", "monitor.download_error_percent": "حد درصد خطای دانلود",
     "monitor.download_error_window_minutes": "بازه خطای دانلود (دقیقه)",
+    "monitor.capacity_report_minutes": "فاصله گزارش ظرفیت (دقیقه؛ ۰ خاموش)",
+    "monitor.capacity_queue_percent": "حد هشدار اشغال صف (%)",
+    "monitor.capacity_wait_seconds": "حد هشدار انتظار صف (ثانیه)",
+    "monitor.capacity_music_error_percent": "حد درصد خطای موزیک‌یاب",
 }
+CAPACITY_EN = {
+    "monitor.capacity_report_minutes": "Capacity report interval (min; 0 off)",
+    "monitor.capacity_queue_percent": "Queue fill alert (%)",
+    "monitor.capacity_wait_seconds": "Queue wait alert (seconds)",
+    "monitor.capacity_music_error_percent": "Music error alert (%)",
+}
+
+
+def operation_label(key):
+    from app.middleware.interface import ui_language
+    if ui_language.get() == "en" and key in CAPACITY_EN:
+        return CAPACITY_EN[key]
+    return _tr(LABELS.get(key, key))
+
+
+def capacity_lines(capacity):
+    from app.middleware.interface import ui_language
+    en = ui_language.get() == "en"
+    if not capacity:
+        return ["", "Capacity sample unavailable" if en else "اطلاعات ظرفیت فعلاً در دسترس نیست"]
+    m, d = capacity["music"], capacity["downloads"]
+    def safe(value):
+        return html.escape(str(value))
+    window = safe(capacity["window_minutes"])
+    lines = ["", (f"📊 Capacity — requests created in last {window} min" if en else
+                  f"📊 ظرفیت — درخواست‌های ثبت‌شده در {window} دقیقه اخیر")]
+    for row, name in ((m,"Music" if en else "موزیک‌یاب"), (d,"Downloads" if en else "دانلود")):
+        labels = ("submitted","completed","failed","active","oldest wait (s)") if en else ("ثبت","موفق","ناموفق","فعال","قدیمی‌ترین انتظار (ثانیه)")
+        values = [row["submitted"],row["completed"],row["failed"],row["active"],row["oldest_wait_seconds"]]
+        lines.append(name+": "+" | ".join(f"{label} {safe(value)}" for label,value in zip(labels,values)))
+    lines.append(("Shared queue" if en else "صف مشترک")+f": {safe(capacity['shared_active'])}/{safe(capacity['shared_limit'])}")
+    lines.append("Shazam cooldown (s): "+safe(capacity["shazam_cooldown_seconds"]))
+    return lines
+
 PERIODS = {"1yr": "۱ سال", "6mo": "۶ ماه", "3mo": "۳ ماه", "1mo": "۱ ماه", "7d": "۷ روز", "today": "روزانه", "all": "همه", "custom": "بازه دلخواه"}
 
 
@@ -58,6 +96,7 @@ async def show_operations(message, actor_id):
         for name, healthy in snapshot.get("services", {}).items():
             value = (snapshot.get("metrics", {}).get(name) or {}).get("value")
             lines.append(f"{'✅' if healthy else '❌'} {name}: {html.escape(str(value if value is not None else '—'))}")
+        lines.extend(capacity_lines(snapshot.get("capacity")))
     else:
         lines.append(_tr("⚠️ گزارش تازه مانیتور موجود نیست؛ وضعیت Monitor و Redis را بررسی کنید."))
     rows = []
@@ -66,7 +105,7 @@ async def show_operations(message, actor_id):
             key = setting["key"]
             if key.startswith("notifications.") and not result.get("is_superadmin"):
                 continue
-            rows.append([(f"{_tr(LABELS.get(key, key))}: {setting.get('value')}", f"ops:edit:{key}")])
+            rows.append([(f"{operation_label(key)}: {setting.get('value')}", f"ops:edit:{key}")])
         rows.extend([[(f"{_tr('📨 تست ')}{topic}", f"ops:test:{topic}")] for topic in result["routes"]["topics"]])
     rows += [[(_tr("🔄 به‌روزرسانی"), "ops:open")], [(_tr("🔙 پنل"), "admin:open")]]
     await message.edit_text("\n".join(lines), parse_mode="HTML", reply_markup=keyboard(rows))
@@ -93,7 +132,7 @@ async def edit_operation(callback: CallbackQuery, state: FSMContext):
         await state.set_state(OperationStates.value)
         await state.update_data(operation=row)
         hint = _tr("true یا false") if key.endswith("enabled") else _tr("عدد صحیح")
-        await callback.message.answer(f"{_tr(LABELS.get(key, key))}{_tr(' — مقدار جدید را بفرستید (')}{hint}):")
+        await callback.message.answer(f"{operation_label(key)}{_tr(' — مقدار جدید را بفرستید (')}{hint}):")
         await callback.answer()
     except (BackendAPIError, ValueError, StopIteration):
         await callback.answer(_tr("ویرایش این تنظیم ممکن نیست."), show_alert=True)
@@ -113,7 +152,7 @@ async def receive_value(message: Message, state: FSMContext):
             value = int(raw)
         await state.update_data(value=value)
         await state.set_state(OperationStates.confirming)
-        await message.answer(f"{_tr('تغییر ')}{_tr(LABELS.get(row['key'], row['key']))}{_tr(' به ')}{value}{_tr(' تأیید شود؟')}",
+        await message.answer(f"{_tr('تغییر ')}{operation_label(row['key'])}{_tr(' به ')}{value}{_tr(' تأیید شود؟')}",
             reply_markup=keyboard([[(_tr("✅ تأیید نهایی"), "ops:confirm")], [(_tr("انصراف"), "ops:open")]]))
     except (ValueError, KeyError):
         await message.answer(_tr("مقدار معتبر وارد کنید."))

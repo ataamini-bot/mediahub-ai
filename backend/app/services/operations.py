@@ -19,7 +19,16 @@ MONITOR_DEFAULTS = {
     "celery_queue_size": (100, 1, 1000000),
     "download_error_percent": (25, 1, 100),
     "download_error_window_minutes": (15, 1, 1440),
+    "capacity_report_minutes": (60, 0, 1440),
+    "capacity_queue_percent": (80, 1, 100),
+    "capacity_wait_seconds": (300, 30, 86400),
+    "capacity_music_error_percent": (25, 1, 100),
 }
+
+CAPACITY_MONITOR_KEYS = frozenset({
+    "monitor.capacity_report_minutes", "monitor.capacity_queue_percent",
+    "monitor.capacity_wait_seconds", "monitor.capacity_music_error_percent",
+})
 
 
 def env_routes():

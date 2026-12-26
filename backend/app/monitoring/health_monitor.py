@@ -156,9 +156,11 @@ def _check_worker() -> bool:
             timeout=5,
         )
 
-        return bool(
-            responses
-        )
+        # A healthy download pool must not mask a dead music/tools pool.
+        names = {name for reply in responses or [] for name, result in reply.items()
+                 if result.get("ok") == "pong"}
+        return all(any(name.startswith(prefix) for name in names)
+                   for prefix in ("downloads@", "tools@"))
 
     except Exception as exc:
 
@@ -397,6 +399,8 @@ def run_monitor() -> None:
     ] = {}
 
     worker_grace_until = 0.0
+    from app.monitoring.capacity_report import CapacityReporter
+    capacity_reporter = CapacityReporter()
 
     print(
         "MediaHub Health Monitor starting: "
@@ -521,7 +525,13 @@ def run_monitor() -> None:
         for name, metric in metrics.items():
             _update_state(service_name=name, healthy=metric["healthy"], states=states)
         try:
-            save_snapshot(states, metrics, thresholds)
+            capacity = capacity_reporter.tick(states, metrics, thresholds, operations_cache.routes(),
+                redis_healthy=redis_healthy, postgres_healthy=postgres_healthy)
+        except Exception as exc:
+            capacity = None
+            print(f"Capacity monitoring unavailable: {type(exc).__name__}")
+        try:
+            save_snapshot(states, metrics, thresholds, capacity)
         except Exception:
             pass
         if redis_healthy:

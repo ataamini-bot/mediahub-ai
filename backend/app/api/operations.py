@@ -12,7 +12,7 @@ from app.db.session import get_db
 from app.services.admin_access import AdminAccessService, AdminAccessDenied
 from app.services.application_settings import ApplicationSettingsService, SettingConflict
 from app.services.audit import AuditService
-from app.services.operations import TOPICS, MONITOR_DEFAULTS, notification_routes, validate_operation
+from app.services.operations import TOPICS, MONITOR_DEFAULTS, CAPACITY_MONITOR_KEYS, notification_routes, validate_operation
 
 router = APIRouter(dependencies=[Depends(require_internal_api_key)], tags=["operations"])
 
@@ -35,6 +35,9 @@ async def operations(actor_telegram_id: int = Query(gt=0), db: AsyncSession = De
     settings = await ApplicationSettingsService(db).list_settings()
     rows = [{"key": row.key, "value": row.value_json, "version": row.version}
             for row in settings if row.category in {"notifications", "monitoring"}]
+    present = {row["key"] for row in rows}
+    rows.extend({"key": key, "value": MONITOR_DEFAULTS[key[8:]][0], "version": 0}
+                for key in sorted(CAPACITY_MONITOR_KEYS - present))
     snapshot = None
     try:
         async with Redis.from_url(os.getenv("REDIS_URL", "redis://redis:6379/0"), socket_timeout=2, socket_connect_timeout=2) as client:
@@ -50,7 +53,7 @@ async def operations(actor_telegram_id: int = Query(gt=0), db: AsyncSession = De
 class OperationChange(BaseModel):
     actor_telegram_id: int = Field(gt=0)
     value: int | bool
-    expected_version: int = Field(ge=1)
+    expected_version: int = Field(ge=0)
 
 
 @router.put("/admin/operations/{key}")

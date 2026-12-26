@@ -40,14 +40,21 @@ def telegram_api_ok():
         return False
 
 
-def queue_depth():
-    # Kombu Redis priority queues use a separator followed by the priority.
+def queue_depths():
+    # All routed queues, including every Kombu Redis priority bucket.
+    queues = ("downloads", "music", "celery")
     with redis_client() as client:
-        keys = ["celery"] + [f"celery\x06\x16{priority}" for priority in range(1, 10)]
-        with client.pipeline() as pipe:
-            for key in keys:
-                pipe.llen(key)
-            return sum(pipe.execute())
+        with client.pipeline(transaction=False) as pipe:
+            for name in queues:
+                pipe.llen(name)
+                for priority in range(1, 10):
+                    pipe.llen(f"{name}\x06\x16{priority}")
+            counts = pipe.execute()
+    return {name: sum(counts[i*10:(i+1)*10]) for i, name in enumerate(queues)}
+
+
+def queue_depth():
+    return sum(queue_depths().values())
 
 
 def disk_usage():
@@ -136,9 +143,9 @@ def backup_status():
             "scheduled_enabled": heartbeat.get("enabled", False)}
 
 
-def save_snapshot(states, metrics, thresholds):
+def save_snapshot(states, metrics, thresholds, capacity=None):
     with redis_client() as client:
         client.set("mediahub:monitor:snapshot", json.dumps({
             "observed_at": datetime.now(timezone.utc).isoformat(),
-            "services": states, "metrics": metrics, "thresholds": thresholds,
+            "services": states, "metrics": metrics, "thresholds": thresholds, "capacity": capacity,
         }), ex=max(120, thresholds["interval_seconds"] * 4))
