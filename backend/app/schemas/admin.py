@@ -30,7 +30,7 @@ class ApplicationSettingUpdate(BaseModel):
     value: Any
     is_sensitive: bool = False
     description: str | None = Field(default=None, max_length=2000)
-    expected_version: int | None = Field(default=None, ge=1)
+    expected_version: int | None = Field(default=None, ge=0)
 
 
 class ApplicationSettingResponse(BaseModel):

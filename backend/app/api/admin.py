@@ -242,7 +242,18 @@ async def list_application_settings(
         rows = await ApplicationSettingsService(db).list_settings(
             category=category
         )
-        return [serialize_setting(row) for row in rows]
+        result = [serialize_setting(row) for row in rows]
+        # Missing runtime rows still have effective defaults. Expose only the
+        # music controls in this change, without writing on GET.
+        from app.services.managed_settings import MANAGED_SETTINGS, MUSIC_CAPACITY_KEYS
+        present_keys = {row.key for row in rows}
+        if category is None or category.strip().lower() == "downloads":
+            for key in sorted(MUSIC_CAPACITY_KEYS - present_keys):
+                definition = MANAGED_SETTINGS[key]
+                result.append(ApplicationSettingResponse(key=key, category=definition.category,
+                    value=definition.default, is_sensitive=False, is_configured=True,
+                    description=definition.description_fa, version=0))
+        return result
     except AdminAccessDenied as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except SettingValidationError as exc:

@@ -38,6 +38,10 @@ def present(row):
             "delivery_state": row.delivery_state, "auto_mp3": bool((row.options or {}).get("auto_mp3"))}
 
 
+def music_queue_capacity(shared_limit, music_limit):
+    return min(music_limit, max(1, shared_limit // 2))
+
+
 async def submit(db, data):
     await ensure_public_operation(db, "downloads")
     # One admission lock makes the global and per-user daily limits atomic,
@@ -68,18 +72,21 @@ async def submit(db, data):
     if not config["enabled"] or not provider_configured(config):
         raise MediaToolError("tool_disabled", 503)
     cached_result = None
+    cached_identity = None
     if options.get("source_url"):
         from app.services import music_link_cache
         def existing_result():
             cache_key = music_link_cache.key(options["source_url"], config["provider"], data.telegram_id)
-            return music_link_cache.read(cache_key)
-        cached_result = await asyncio.to_thread(existing_result)
+            from app.services import music_recognition_cache
+            return (music_link_cache.read(cache_key), music_recognition_cache.read(
+                music_recognition_cache.link_key(options["source_url"], config["provider"], data.telegram_id)))
+        cached_result, cached_identity = await asyncio.to_thread(existing_result)
         if not cached_result:
             try:
                 await asyncio.to_thread(check_instagram_access, options["source_url"])
             except InstagramRateLimited as exc:
                 raise MediaToolError(exc.code, 503) from None
-    if not cached_result:
+    if not cached_result and not cached_identity:
         from app.services.recognition_access import check
         from app.services.media_tool_providers import ToolError
         try:
@@ -116,6 +123,14 @@ async def submit(db, data):
         await ensure_queue_space(db)
     except DownloadQueueFull as exc:
         raise MediaToolError(exc.code, 503) from None
+    # Reserve part of the shared admission capacity for ordinary downloads.
+    # ensure_queue_space holds the existing shared transaction lock here.
+    shared_limit = await get_managed_setting(db, "downloads.queue_limit")
+    music_limit = await get_managed_setting(db, "downloads.music_queue_limit")
+    pending = await db.scalar(select(func.count(MediaToolRequest.id)).where(
+        MediaToolRequest.kind == "music", MediaToolRequest.status.in_(("pending", "processing"))))
+    if int(pending or 0) >= music_queue_capacity(shared_limit, music_limit):
+        raise MediaToolError("download_queue_full", 503)
     row = MediaToolRequest(id=data.request_id, user_id=user.id, kind=data.kind, options=options, status="pending")
     db.add(row)
     await db.commit()

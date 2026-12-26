@@ -182,6 +182,7 @@ class ApplicationSettingsService:
         # service for reads, while writes receive stricter type validation.
         from app.services.managed_settings import (
             MANAGED_SETTINGS,
+            MUSIC_CAPACITY_KEYS,
             validate_managed_setting,
         )
 
@@ -192,6 +193,13 @@ class ApplicationSettingsService:
             except ValueError as exc:
                 raise SettingValidationError(str(exc)) from exc
 
+        if expected_version == 0 and normalized_key not in MUSIC_CAPACITY_KEYS:
+            raise SettingConflict("Application setting version changed")
+        # Serialize first writes for virtual music defaults. Existing rows
+        # still use the normal version/row-lock checks.
+        if normalized_key in MUSIC_CAPACITY_KEYS:
+            from sqlalchemy import text
+            await self.session.execute(text("SELECT pg_advisory_xact_lock(764839227)"))
         definition = MANAGED_SETTINGS.get(normalized_key)
         if definition is not None:
             if normalized_category != definition.category:
@@ -220,7 +228,7 @@ class ApplicationSettingsService:
         setting = result.scalar_one_or_none()
 
         if setting is None:
-            if expected_version is not None:
+            if expected_version not in (None, 0):
                 raise SettingConflict("Application setting version changed")
 
             setting = ApplicationSetting(

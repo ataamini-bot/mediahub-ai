@@ -49,7 +49,7 @@ def test_launcher_reserves_a_separate_pool_for_short_tasks():
     from app.workers.launcher import commands
     download, tools = commands(2)
     assert "--queues=downloads" in download and "--concurrency=2" in download
-    assert "--queues=celery" in tools and "--concurrency=1" in tools
+    assert "--queues=music,celery" in tools and "--concurrency=1" in tools
     assert "--prefetch-multiplier=1" in download and "--prefetch-multiplier=1" in tools
 
 

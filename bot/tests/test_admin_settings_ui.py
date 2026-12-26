@@ -122,3 +122,22 @@ def test_experience_admin_handlers_are_registered():
     assert "admin-experience" in routers
     assert len(routers["admin-experience"].callback_query.handlers) >= 20
     assert len(routers["admin-experience"].message.handlers) >= 8
+
+
+def test_music_capacity_controls_are_visible_for_virtual_defaults():
+    from app.admin_runtime_settings import RUNTIME_SETTINGS_BY_KEY
+    keys = ("downloads.music_worker_processes", "downloads.music_queue_limit",
+            "downloads.music_public_cache_seconds", "downloads.music_cache_entries",
+            "downloads.recognition_interval_ms")
+    rows = [{"key": key, "category": "downloads", "value": 1000, "version": 0} for key in keys]
+    callbacks = [row[0].callback_data for row in build_runtime_settings_keyboard(rows, can_manage=True).inline_keyboard]
+    for key in keys:
+        assert key in RUNTIME_SETTINGS_BY_KEY
+        assert f"admin:setting:edit:{key}" in callbacks
+        assert len(f"admin:setting:edit:{key}".encode()) <= 64
+    from app.middleware.interface import ui_language
+    token = ui_language.set("en")
+    try:
+        assert RUNTIME_SETTINGS_BY_KEY["downloads.music_worker_processes"].label == "Music workers"
+    finally:
+        ui_language.reset(token)

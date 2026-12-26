@@ -1166,5 +1166,13 @@
   "تغییرها بدون ویرایش فایل سرور اعمال می‌شوند؛ تعداد پردازشگر پس از راه‌اندازی مجدد Worker تغییر می‌کند.": "Settings apply without editing server files. Process count changes require a Worker restart.",
   " بفرستید.": ".",
   "فاصله درخواست تشخیص آهنگ (میلی‌ثانیه)": "Recognition request interval (milliseconds)",
-  "حداقل فاصله تماس با سرویس تشخیص؛ زمان انتظار اعلام‌شدهٔ سرویس نیز رعایت می‌شود": "Minimum recognition-call interval; provider Retry-After pauses are also respected."
+  "حداقل فاصله تماس با سرویس تشخیص؛ زمان انتظار اعلام‌شدهٔ سرویس نیز رعایت می‌شود": "Minimum recognition-call interval; provider Retry-After pauses are also respected.",
+  "پردازشگر موزیک‌یاب": "Music workers",
+  "تعداد پردازشگر موزیک‌یاب؛ اعمال پس از راه‌اندازی مجدد Worker و کنترل حافظه": "Music worker count; applied after Worker restart and memory check",
+  "ظرفیت صف موزیک‌یاب": "Music queue capacity",
+  "سقف درخواست‌های فعال موزیک‌یاب؛ حداکثر نصف صف مشترک": "Active music requests; at most half the shared queue",
+  "عمر کش تشخیص عمومی آهنگ": "Public music identity cache TTL",
+  "زمان نگهداری اطلاعات تشخیص لینک عمومی (ثانیه)؛ صفر یعنی غیرفعال": "Public recognition metadata retention in seconds; zero disables",
+  "ظرفیت کش تشخیص آهنگ": "Music identity cache entries",
+  "حداکثر تعداد رکوردهای اطلاعات تشخیص؛ بدون ذخیره فایل": "Maximum recognition metadata entries; no stored media"
 }

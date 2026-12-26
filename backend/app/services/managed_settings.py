@@ -104,6 +104,14 @@ MANAGED_SETTINGS: dict[str, ManagedSetting] = {
         default=1000, minimum=250, maximum=10000, label_fa='فاصله درخواست اینستاگرام (میلی\u200cثانیه)', description_fa='حداقل فاصله درخواست\u200cهای اطلاعات به اینستاگرام؛ تضمین رفع محدودیت نیست'),
     "downloads.worker_processes": ManagedSetting(key="downloads.worker_processes", category="downloads", kind="integer",
         default=2, minimum=1, maximum=16, label_fa='پردازشگر دانلود', description_fa='تعداد پردازشگرها؛ اعمال پس از راه\u200cاندازی مجدد سرویس Worker'),
+    "downloads.music_worker_processes": ManagedSetting(key="downloads.music_worker_processes", category="downloads", kind="integer",
+        default=1, minimum=1, maximum=24, label_fa="پردازشگر موزیک‌یاب", description_fa="تعداد پردازشگر موزیک‌یاب؛ اعمال پس از راه‌اندازی مجدد Worker و کنترل حافظه"),
+    "downloads.music_queue_limit": ManagedSetting(key="downloads.music_queue_limit", category="downloads", kind="integer",
+        default=40, minimum=1, maximum=5000, label_fa="ظرفیت صف موزیک‌یاب", description_fa="سقف درخواست‌های فعال موزیک‌یاب؛ حداکثر نصف صف مشترک"),
+    "downloads.music_public_cache_seconds": ManagedSetting(key="downloads.music_public_cache_seconds", category="downloads", kind="integer",
+        default=86400, minimum=0, maximum=86400, label_fa="عمر کش تشخیص عمومی آهنگ", description_fa="زمان نگهداری اطلاعات تشخیص لینک عمومی (ثانیه)؛ صفر یعنی غیرفعال"),
+    "downloads.music_cache_entries": ManagedSetting(key="downloads.music_cache_entries", category="downloads", kind="integer",
+        default=10000, minimum=128, maximum=50000, label_fa="ظرفیت کش تشخیص آهنگ", description_fa="حداکثر تعداد رکوردهای اطلاعات تشخیص؛ بدون ذخیره فایل"),
     "downloads.recognition_interval_ms": ManagedSetting(key="downloads.recognition_interval_ms", category="downloads", kind="integer",
         default=1000, minimum=250, maximum=10000, label_fa="فاصله درخواست تشخیص آهنگ (میلی‌ثانیه)",
         description_fa="حداقل فاصله تماس با سرویس تشخیص؛ زمان انتظار اعلام‌شدهٔ سرویس نیز رعایت می‌شود"),
@@ -217,6 +225,12 @@ MANAGED_SETTINGS: dict[str, ManagedSetting] = {
     ),
 }
 
+
+MUSIC_CAPACITY_KEYS = frozenset({
+    "downloads.music_worker_processes", "downloads.music_queue_limit",
+    "downloads.music_public_cache_seconds", "downloads.music_cache_entries",
+    "downloads.recognition_interval_ms",
+})
 
 from app.tool_texts import TOOL_TEXTS, validate_tool_text
 for _language in ("fa", "en"):

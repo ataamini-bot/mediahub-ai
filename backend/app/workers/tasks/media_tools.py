@@ -49,6 +49,7 @@ def run_tool(request_id):
                 remove_files(user.telegram_id, row.id)
             return
         from app.services import music_link_cache as link_cache
+        from app.services import music_recognition_cache as identity_cache
         cache_key = link_cache.key((row.options or {}).get("source_url"), config["provider"], user.telegram_id)
         cached = link_cache.read(cache_key)
         cache_owner = link_cache.acquire(cache_key) if cached is None else None
@@ -71,6 +72,7 @@ def run_tool(request_id):
             ensure_request_active(request_id)
             result, preview = cached
             logger.info("Music link recognition reused")
+            identity_cache.record("link_hit")
         else:
             if kind == "music" and options.get("source_url"):
                 from app.services.media_tool_links import fetch_music_link
@@ -92,8 +94,18 @@ def run_tool(request_id):
                 # received during it must stop before any paid recognition call.
                 ensure_request_active(request_id)
                 started = time.monotonic()
-                result = recognize_music(source, config["token"], provider=config["provider"],
-                                         check_cancelled=lambda: ensure_request_active(request_id))
+                identity_key = (identity_cache.link_key(options["source_url"], config["provider"], telegram_id)
+                                if options.get("source_url") else
+                                identity_cache.upload_key(source, config["provider"], telegram_id))
+                result = identity_cache.read(identity_key)
+                if result is None:
+                    identity_cache.record("recognition_attempt")
+                    result = recognize_music(source, config["token"], provider=config["provider"],
+                                             check_cancelled=lambda: ensure_request_active(request_id))
+                    identity_cache.save(identity_key, result)
+                else:
+                    logger.info("Music recognition metadata reused")
+                    identity_cache.record("identity_hit")
                 logger.warning("Music recognition complete: request=%s, elapsed_s=%.2f, duration_known=%s",
                                request_id, time.monotonic() - started, bool(result.get("duration")))
                 # Recognition metadata never supplies a downloadable preview.

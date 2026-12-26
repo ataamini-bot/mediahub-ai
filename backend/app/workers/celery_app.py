@@ -16,7 +16,8 @@ celery_app.conf.update(
     timezone="UTC",
     enable_utc=True,
     worker_prefetch_multiplier=1,
-    task_routes={"mediahub.download": {"queue": "downloads"}},
+    task_routes={"mediahub.download": {"queue": "downloads"},
+                 "media_tools.run": {"queue": "music"}},
     broker_transport_options={
         "queue_order_strategy": "priority",
         "priority_steps": list(range(10)),
