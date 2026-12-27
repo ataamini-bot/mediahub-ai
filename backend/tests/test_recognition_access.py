@@ -88,3 +88,60 @@ def test_coordination_error_does_not_log_connection_details(monkeypatch, caplog)
     with pytest.raises(ToolError, match="^provider_coordination_unavailable$"):
         access.check("shazamio")
     assert "reason=coordination_unavailable" in caplog.text and "private-password" not in caplog.text
+
+
+def test_outage_isolated_and_never_shortens_rate_limit(coordination):
+    access.record_limit("shazamio", {"Retry-After": "240"})
+    access.record_outage("shazamio", "server", {"Retry-After": "120"})
+    access.record_outage("shazamio", "transport")
+    assert 115 <= coordination.ttl(access.outage_key("shazamio")) <= 120
+    assert 235 <= coordination.ttl(access._keys("shazamio")[1]) <= 240
+    access.check("audd")
+    access.before_request("audd")
+    for operation in (access.check, access.before_request):
+        with pytest.raises(ToolError, match="^provider_rate_limited$"):
+            operation("shazamio")
+    coordination.delete(access._keys("shazamio")[1])
+    for operation in (access.check, access.before_request):
+        with pytest.raises(ToolError, match="^provider_temporarily_unavailable$"):
+            operation("shazamio")
+    coordination.delete(access.outage_key("shazamio"))
+    access.before_request("shazamio")
+
+
+def test_outage_handles_concurrent_requests_and_auth_longer(coordination):
+    access.record_outage("shazamio", "auth")
+    access.record_outage("shazamio", "server", {"Retry-After": "1"})
+    assert 295 <= coordination.ttl(access.outage_key("shazamio")) <= 300
+
+    def request(i):
+        operation = access.before_request if i % 2 else access.check
+        try:
+            operation("shazamio")
+        except ToolError as exc:
+            return exc.code
+        return "unexpected_admission"
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        results = list(pool.map(request, range(256)))
+    assert results == ["provider_temporarily_unavailable"] * 256
+    assert coordination.get(access._keys("shazamio")[0]) is None
+    access.before_request("audd")
+
+
+def test_outage_expires_without_manual_reset(coordination):
+    access.record_outage("audd", "server")
+    coordination.pexpire(access.outage_key("audd"), 100)
+    with pytest.raises(ToolError, match="^provider_temporarily_unavailable$"):
+        access.before_request("audd")
+    time.sleep(.2)
+    access.check("audd")
+    access.before_request("audd")
+
+
+def test_retry_after_seconds_and_http_date_are_conservative(coordination):
+    access.record_outage("shazamio", "server", {
+        "Retry-After": format_datetime(datetime.now(timezone.utc) + timedelta(seconds=180))})
+    assert 175 <= coordination.ttl(access.outage_key("shazamio")) <= 180
+    access.record_outage("shazamio", "server", {"Retry-After": "malformed"})
+    assert 175 <= coordination.ttl(access.outage_key("shazamio")) <= 180

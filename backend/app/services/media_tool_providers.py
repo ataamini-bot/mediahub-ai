@@ -20,17 +20,20 @@ class ToolError(RuntimeError):
 
 
 def provider_json(url, *, token, files, data, timeout=45):
-    from app.services.recognition_access import before_request, record_limit
+    from app.services.recognition_access import before_request, record_limit, record_outage
     before_request("audd")
     data = {**data, "api_token": token}
     try:
         with httpx.Client(timeout=httpx.Timeout(timeout, connect=15), trust_env=False) as client:
             with client.stream("POST", url, data=data, files=files) as response:
                 if response.status_code in (401, 403):
+                    record_outage("audd", "auth")
                     raise ToolError("provider_auth")
                 if response.status_code == 429:
                     record_limit("audd", response.headers)
                     raise ToolError("provider_rate_limited")
+                if 500 <= response.status_code < 600:
+                    record_outage("audd", "server", response.headers)
                 if response.status_code >= 400:
                     raise ToolError("provider_rejected")
                 chunks, size = [], 0
@@ -44,6 +47,7 @@ def provider_json(url, *, token, files, data, timeout=45):
                     raise ToolError("invalid_provider_result")
                 return result
     except (httpx.TimeoutException, httpx.TransportError):
+        record_outage("audd", "transport")
         # The provider may already have charged; never retry automatically.
         raise ToolError("provider_uncertain") from None
     except (ValueError, UnicodeError):

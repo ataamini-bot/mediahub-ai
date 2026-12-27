@@ -16,7 +16,7 @@ from app.services.music_recognition_cache import stats
 from app.services.media_spam import stats as spam_stats
 from app.services.disk_guard import status as disk_status, MIB
 from app.services.job_recovery import stats as recovery_stats
-from app.services.recognition_access import _keys
+from app.services.recognition_access import _keys, outage_key
 from app.services.source_capacity import configuration, storage
 from app.services.admin_notifications import send_admin_notification
 from app.monitoring.resources import queue_depths
@@ -76,7 +76,7 @@ def collect_capacity(thresholds):
         interrupted = db.scalar(select(func.count()).where(DownloadJob.status == D.FAILED, DownloadJob.error_message == "worker_interrupted", DownloadJob.updated_at >= since))
         errors = dict(db.execute(select(MediaToolRequest.error_code, func.count()).where(
             MediaToolRequest.kind == "music", MediaToolRequest.created_at >= since,
-            MediaToolRequest.error_code.in_(("provider_rate_limited", "provider_queue_busy",
+            MediaToolRequest.error_code.in_(("provider_rate_limited", "provider_queue_busy", "provider_temporarily_unavailable",
                                             "link_unavailable", "music_not_found", "tool_failed", "provider_uncertain", "queue_expired"))
         ).group_by(MediaToolRequest.error_code)).all())
     music.update(active=int(music_active), pending=int(music_pending), oldest_wait_seconds=_age(now, oldest_music),
@@ -84,17 +84,20 @@ def collect_capacity(thresholds):
     downloads.update(active=int(download_active), pending=int(download_pending), oldest_wait_seconds=_age(now, oldest_download))
     with storage() as client:
         cooldown = max(0, client.ttl(_keys("shazamio")[1]))
+        outages = {provider: max(0, client.ttl(outage_key(provider))) for provider in ("shazamio", "audd")}
     return {"observed_at": now.isoformat(), "window_minutes": REPORT_WINDOW_MINUTES,
             "music": music, "downloads": downloads, "music_errors": errors, "interrupted_downloads": int(interrupted or 0), "recovery_utc_today": recovery_stats(),
             "shared_active": int(shared_media_active+download_active), "shared_limit": cfg["downloads.queue_limit"],
-            "broker": queue_depths(), "cache_utc_today": stats(), "anti_spam_utc_today": spam_stats(), "disk_guard": disk_status(), "download_pool": download_pool_status(), "shazam_cooldown_seconds": cooldown}
+            "broker": queue_depths(), "cache_utc_today": stats(), "anti_spam_utc_today": spam_stats(), "disk_guard": disk_status(), "download_pool": download_pool_status(), "shazam_cooldown_seconds": cooldown, "provider_outage_seconds": outages}
 
 
 def checks(capacity, thresholds):
     m, d = capacity["music"], capacity["downloads"]
     limit = thresholds["capacity_queue_percent"]
     wait = thresholds["capacity_wait_seconds"]
+    outages = capacity.get("provider_outage_seconds", {})
     return {
+        "recognition_outage": (any(v > 0 for v in outages.values()), "اختلال سرویس تشخیص: " + " | ".join(f"{p}: {v} ثانیه" for p, v in outages.items())),
         "music_queue": (100*m["active"] >= limit*m["limit"], f"صف موزیک‌یاب: {m['active']}/{m['limit']}"),
         "shared_queue": (100*capacity["shared_active"] >= limit*capacity["shared_limit"],
                          f"صف مشترک: {capacity['shared_active']}/{capacity['shared_limit']}"),
@@ -124,6 +127,9 @@ def format_report(states, metrics, capacity):
               f"صف موزیک‌یاب: {capacity['music']['active']}/{capacity['music']['limit']}",
               "Redis/Celery: " + " | ".join(f"{k}: {v}" for k,v in capacity["broker"].items()),
               f"توقف موقت Shazam: {capacity['shazam_cooldown_seconds']} ثانیه"]
+    outages = capacity.get("provider_outage_seconds")
+    if outages is not None:
+        lines.append("توقف حفاظتی تشخیص: " + " | ".join(f"{p}: {v} ثانیه" for p, v in outages.items()))
     if cache.get("available") is False:
         lines.append("کش: نامشخص")
     else:
@@ -213,7 +219,7 @@ class CapacityReporter:
                     previous,n = self.streaks.get(key, (None,0))
                     self.streaks[key] = (bad, min(2,n+1) if previous == bad else 1)
                     # Shazam cooldown can be short: alert on the first observation.
-                    if (self.streaks[key][1] >= 2 or (key == "shazam" and bad)) and self.alerts.get(key,False) != bad:
+                    if (self.streaks[key][1] >= 2 or (key in {"shazam", "recognition_outage"} and bad)) and self.alerts.get(key,False) != bad:
                         changes[key] = (bad,description)
                 changes = {key: item for key, item in changes.items()
                            if key not in self.alert_attempts or monotonic-self.alert_attempts[key] >= RETRY_SECONDS}

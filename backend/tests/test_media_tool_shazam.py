@@ -234,3 +234,58 @@ def isolated_recognition_transport(monkeypatch):
     from app.services import recognition_access
     monkeypatch.setattr(recognition_access, "before_request", lambda *_: None)
     monkeypatch.setattr(recognition_access, "record_limit", lambda *_: None)
+    monkeypatch.setattr(recognition_access, "record_outage", lambda *_: None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,reason", [(503, "server"), (401, "auth"), (403, "auth"), (429, None), (400, None)])
+async def test_shazam_outage_only_for_service_failures(monkeypatch, status, reason):
+    from app.services import recognition_access as access
+    events, calls = [], []
+    monkeypatch.setattr(access, "record_outage", lambda provider, why, headers=None:
+                        events.append((provider, why, headers and headers.get("Retry-After"))))
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(status, headers={"Retry-After":"120"})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(providers.ToolError):
+            await shazam.RecognitionClient(client).request("POST", URL, json={})
+    assert len(calls) == 1
+    assert [event[:2] for event in events] == ([("shazamio", reason)] if reason else [])
+    if reason == "server":
+        assert events[0][2] == "120"
+
+
+@pytest.mark.asyncio
+async def test_shazam_transport_failure_never_retries(monkeypatch):
+    from app.services import recognition_access as access
+    events, calls = [], []
+    monkeypatch.setattr(access, "record_outage", lambda *args: events.append(args))
+    def handler(request):
+        calls.append(request)
+        raise httpx.ReadTimeout("private details")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(providers.ToolError, match="^provider_uncertain$"):
+            await shazam.RecognitionClient(client).request("POST", URL, json={})
+    assert len(calls) == 1 and events == [("shazamio", "transport")]
+
+
+@pytest.mark.parametrize("status,reason,code", [
+    (503, "server", "provider_rejected"), (403, "auth", "provider_auth"),
+    (429, None, "provider_rate_limited"), (None, "transport", "provider_uncertain")])
+def test_audd_failure_sets_own_outage_without_retries(monkeypatch, status, reason, code):
+    from app.services import recognition_access as access
+    events, calls = [], []
+    monkeypatch.setattr(access, "record_outage", lambda provider, why, headers=None: events.append((provider, why)))
+    def handler(request):
+        calls.append(request)
+        if status is None:
+            raise httpx.ConnectError("private details")
+        return httpx.Response(status, headers={"Retry-After":"120"})
+    client = providers.httpx.Client
+    monkeypatch.setattr(providers.httpx, "Client", lambda **kwargs: client(
+        transport=httpx.MockTransport(handler), **kwargs))
+    with pytest.raises(providers.ToolError, match=code):
+        providers.provider_json("https://api.audd.io/", token="synthetic", files={}, data={})
+    assert len(calls) == 1
+    assert events == ([("audd", reason)] if reason else [])

@@ -172,3 +172,14 @@ async def test_real_virtual_setting_create_version_and_audit():
         finally:
             await db.rollback()
     await engine.dispose()
+
+
+def test_provider_outage_visible_and_separate_from_rate_limit():
+    s = sample()
+    s["provider_outage_seconds"] = {"shazamio": 60, "audd": 0}
+    checks = c.checks(s, thresholds())
+    assert checks["recognition_outage"][0]
+    assert not checks["shazam"][0] and not checks["shared_queue"][0]
+    assert "shazamio: 60" in c.format_report({}, {}, s)
+    s["provider_outage_seconds"]["shazamio"] = 0
+    assert not c.checks(s, thresholds())["recognition_outage"][0]

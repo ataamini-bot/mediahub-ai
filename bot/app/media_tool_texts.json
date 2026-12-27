@@ -448,6 +448,15 @@
     "html": false,
     "scope": "tools"
   },
+  "error_provider_temporarily_unavailable": {
+    "label": "توقف حفاظتی موقت سرویس شناسایی آهنگ",
+    "fa": "سرویس شناسایی آهنگ موقتاً در دسترس نیست. لطفاً کمی بعد دوباره تلاش کنید.",
+    "en": "Music recognition is temporarily unavailable. Please try again later.",
+    "fields": [],
+    "maximum": 3000,
+    "html": false,
+    "scope": "tools"
+  },
   "error_provider_queue_busy": {
     "label": "شلوغی نوبت شناسایی آهنگ",
     "fa": "نوبت پردازش شناسایی آهنگ شلوغ است. لطفاً کمی بعد دوباره تلاش کنید.",

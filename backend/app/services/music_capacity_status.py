@@ -7,7 +7,7 @@ from app.services.music_recognition_cache import stats
 from app.services.media_tool_config import read_worker_config
 from app.services.media_tools import music_queue_capacity
 from app.services.source_capacity import configuration, storage
-from app.services.recognition_access import _keys
+from app.services.recognition_access import _keys, outage_key
 from app.workers.launcher import available_memory_mib, guarded_music_processes
 
 
@@ -21,10 +21,11 @@ def status():
             .group_by(MediaToolRequest.status)).all())
     with storage() as client:
         cooldown = max(0, client.ttl(_keys("shazamio")[1]))
+        outages = {provider: max(0, client.ttl(outage_key(provider))) for provider in ("shazamio", "audd")}
     return {"queue": states, "cache_utc_today": stats(), "available_memory_mib": memory,
             "requested_music_workers": config["downloads.music_worker_processes"],
             "guarded_workers_if_started_now": guarded_music_processes(config["downloads.music_worker_processes"], memory, config["downloads.worker_processes"]),
-            "recognition_interval_ms": config["downloads.recognition_interval_ms"], "shazam_cooldown_seconds": cooldown,
+            "recognition_interval_ms": config["downloads.recognition_interval_ms"], "shazam_cooldown_seconds": cooldown, "provider_outage_seconds": outages,
             "configured_music_queue_limit": config["downloads.music_queue_limit"],
             "effective_music_queue_limit": music_queue_capacity(config["downloads.queue_limit"], config["downloads.music_queue_limit"]),
             "configured_daily_limit": tool["global_daily"], "provider": tool["provider"]}

@@ -7,7 +7,6 @@ import time
 import wave
 
 import httpx
-from shazamio import Shazam
 
 from app.services.media_tool_providers import ToolError, recognition_sample
 
@@ -32,22 +31,29 @@ class RecognitionClient:
         # requests are not used to work around provider access restrictions.
         if kwargs.pop("proxy", None) is not None:
             raise ToolError("provider_rejected")
-        from app.services.recognition_access import before_request, record_limit
+        from app.services.recognition_access import before_request, record_limit, record_outage
         await asyncio.to_thread(before_request, "shazamio")
-        async with self.client.stream(method, url, **kwargs) as response:
-            if response.status_code == 429:
-                await asyncio.to_thread(record_limit, "shazamio", response.headers)
-                raise ToolError("provider_rate_limited")
-            if response.status_code in (401, 403):
-                raise ToolError("provider_auth")
-            if response.status_code != 200:
-                raise ToolError("provider_rejected")
-            chunks, size = [], 0
-            async for chunk in response.aiter_bytes():
-                size += len(chunk)
-                if size > MAX_RESPONSE_BYTES:
-                    raise ToolError("invalid_provider_result")
-                chunks.append(chunk)
+        try:
+            async with self.client.stream(method, url, **kwargs) as response:
+                if response.status_code == 429:
+                    await asyncio.to_thread(record_limit, "shazamio", response.headers)
+                    raise ToolError("provider_rate_limited")
+                if response.status_code in (401, 403):
+                    await asyncio.to_thread(record_outage, "shazamio", "auth")
+                    raise ToolError("provider_auth")
+                if 500 <= response.status_code < 600:
+                    await asyncio.to_thread(record_outage, "shazamio", "server", response.headers)
+                if response.status_code != 200:
+                    raise ToolError("provider_rejected")
+                chunks, size = [], 0
+                async for chunk in response.aiter_bytes():
+                    size += len(chunk)
+                    if size > MAX_RESPONSE_BYTES:
+                        raise ToolError("invalid_provider_result")
+                    chunks.append(chunk)
+        except (httpx.TimeoutException, httpx.TransportError):
+            await asyncio.to_thread(record_outage, "shazamio", "transport")
+            raise ToolError("provider_uncertain") from None
         try:
             result = json.loads(b"".join(chunks))
         except (ValueError, UnicodeError):
@@ -82,6 +88,7 @@ def track_identity(response):
 
 
 async def recognize_sample(sample):
+    from shazamio import Shazam
     async with httpx.AsyncClient(timeout=httpx.Timeout(30, connect=10),
                                  trust_env=False, follow_redirects=False) as client:
         async with Shazam(http_client=RecognitionClient(client)) as shazam:
