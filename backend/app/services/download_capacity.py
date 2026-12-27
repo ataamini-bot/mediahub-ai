@@ -247,10 +247,11 @@ async def publish_job(db, job, priority=False):
         task = download_task.apply_async(args=[job.id], priority=0 if priority else 5)
     except Exception:
         logger.warning("Download dispatch deferred")
-        return
+        return False
     job.celery_task_id = task.id
     job.enqueued_at = datetime.now(timezone.utc)
     await db.commit()
+    return True
 
 
 async def claim_delivery(db, job_id):
@@ -328,7 +329,10 @@ async def recover_pending_downloads():
     pending broker deliveries are harmless because the worker locks and claims
     the job before doing any source/network work.
     """
+    import asyncio
+    from app.services.job_recovery import broker_inventory, record
     from app.db.session import AsyncSessionLocal
+    inventory = await asyncio.to_thread(broker_inventory)
     async with AsyncSessionLocal() as db:
         now = datetime.now(timezone.utc)
         await db.execute(delete(PublicOutput).where(PublicOutput.expires_at < now))
@@ -357,4 +361,11 @@ async def recover_pending_downloads():
                     await db.commit()
                     continue
             if promoted or job.enqueued_at is None or job.enqueued_at < now - timedelta(minutes=2):
-                await publish_job(db, job, bool((job.plan_limits_snapshot or {}).get("priority_processing")))
+                if inventory is None:
+                    continue
+                if str(job.id) in inventory["download"]:
+                    job.enqueued_at = now
+                    await db.commit()
+                    continue
+                if await publish_job(db, job, bool((job.plan_limits_snapshot or {}).get("priority_processing"))):
+                    await asyncio.to_thread(record, "downloads_republished")

@@ -65,8 +65,11 @@ def sweep(session, *, now=None, limit=200):
     removed = 0
     for job in jobs:
         try:
-            with session.begin_nested():
-                removed += release_files(session, job, now=now)
+            from app.services.job_recovery import execution_lock
+            with execution_lock("download", job.id, recovery=True) as acquired:
+                if acquired:
+                    with session.begin_nested():
+                        removed += release_files(session, job, now=now)
         except OSError as exc:
             log.warning("Media file cleanup failed for job %s: %s", job.id, type(exc).__name__)
     return removed
@@ -101,6 +104,9 @@ async def cleanup_loop():
     while True:
         try:
             async with AsyncSessionLocal() as db:
+                from app.services.job_recovery import recover_processing_downloads
+                await db.run_sync(recover_processing_downloads)
+                await db.commit()
                 await db.run_sync(sweep)
                 await db.commit()
                 await db.run_sync(remove_orphans)

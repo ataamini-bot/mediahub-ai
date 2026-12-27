@@ -3736,6 +3736,15 @@ def download_task(
     self,
     job_id: int,
 ) -> str:
+    from app.services.job_recovery import execution_lock
+    with execution_lock("download", job_id) as acquired:
+        if not acquired:
+            # Leave pending admission for recovery rather than execute unguarded.
+            return f"Download job {job_id} recovery lock unavailable"
+        return _run_download_task(self, job_id)
+
+
+def _run_download_task(self, job_id: int) -> str:
 
     # ========================================================
     # Load job

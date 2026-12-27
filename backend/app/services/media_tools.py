@@ -181,17 +181,25 @@ def dispatch_pending_tools():
     Never re-publish a processing/uncertain request after a worker interruption.
     """
     from app.db.worker_session import WorkerSessionLocal
+    from app.services.job_recovery import broker_inventory, record
+    inventory = broker_inventory()
+    if inventory is None:
+        return
     with WorkerSessionLocal() as db:
         rows = db.scalars(select(MediaToolRequest).where(MediaToolRequest.status == "pending",
             or_(MediaToolRequest.enqueued_at.is_(None), MediaToolRequest.enqueued_at <
                 datetime.now(timezone.utc) - timedelta(minutes=2))).order_by(MediaToolRequest.created_at).limit(20)
             .with_for_update(skip_locked=True)).all()
         for row in rows:
+            if str(row.id) in inventory["music"]:
+                row.enqueued_at = datetime.now(timezone.utc)
+                continue
             try:
                 publish_tool(row.id)
             except Exception:
                 break
             row.enqueued_at = datetime.now(timezone.utc)
+            record("music_republished")
         db.commit()
 
 
@@ -199,19 +207,27 @@ def sweep_tools(db, *, now=None):
     now = now or datetime.now(timezone.utc)
     if not db.scalar(text("SELECT pg_try_advisory_xact_lock(764839226)")):
         return
+    from app.services.job_recovery import execution_lock
+    active = {f"{telegram_id}-{request_id.hex}" for request_id, telegram_id in db.execute(
+        select(MediaToolRequest.id, User.telegram_id).join(User, User.id == MediaToolRequest.user_id)
+        .where(MediaToolRequest.files_removed_at.is_(None))).all()}
     rows = db.execute(select(MediaToolRequest, User.telegram_id).join(User, User.id == MediaToolRequest.user_id)
         .where(MediaToolRequest.files_removed_at.is_(None)).with_for_update(of=MediaToolRequest, skip_locked=True)).all()
-    active = set()
     for row, telegram_id in rows:
         if row.kind != "music":
             remove_files(telegram_id, row.id)
             row.status, row.error_code, row.files_removed_at = "cancelled", "tool_disabled", now
             continue
-        stale = now - row.created_at > timedelta(minutes=15)
+        # A long wait must not shorten the provider's actual processing window.
+        stale = now - ((row.started_at or row.created_at) if row.status == "processing" else row.created_at) > timedelta(minutes=15)
         if row.status in {"pending", "processing"} and stale:
-            row.status = "uncertain" if row.started_at else "failed"
-            row.error_code = "provider_uncertain" if row.started_at else "queue_expired"
-            row.completed_at = now
+            with execution_lock("music", str(row.id), recovery=True) as acquired:
+                if not acquired:
+                    continue
+                row.status = "uncertain" if row.started_at else "failed"
+                row.error_code = "provider_uncertain" if row.started_at else "queue_expired"
+                row.completed_at = now
+                db.flush()
         if row.status in {"pending", "processing"}:
             active.add(folder(telegram_id, row.id).name)
             continue
@@ -223,11 +239,14 @@ def sweep_tools(db, *, now=None):
                 and now - (row.completed_at or row.created_at) < timedelta(minutes=30)):
             active.add(folder(telegram_id, row.id).name)
             continue
-        try:
-            remove_files(telegram_id, row.id)
-            row.files_removed_at = now
-        except OSError:
-            continue
+        with execution_lock("music", str(row.id), recovery=True) as acquired:
+            if not acquired:
+                continue
+            try:
+                remove_files(telegram_id, row.id)
+                row.files_removed_at = now
+            except OSError:
+                continue
     # Unconfirmed uploads are never queued; remove them after one hour.
     base = root()
     if base.is_dir() and not base.is_symlink():

@@ -57,7 +57,7 @@ async def start(data: ToolSubmit, db: AsyncSession = Depends(get_db)):
         raise failure(exc) from exc
     except PublicOperationDisabled as exc:
         raise HTTPException(503, {"code": exc.code}) from exc
-    if row.status == "pending":
+    if created and row.status == "pending":
         # Queue confirmation can be lost. Re-submitting the same identity is
         # safe: the Worker can claim it once only, including duplicate tasks.
         from app.services.media_tools import publish_tool

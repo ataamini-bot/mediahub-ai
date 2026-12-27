@@ -28,6 +28,14 @@ def ensure_request_active(request_id):
 @celery_app.task(name="media_tools.run", acks_late=True, reject_on_worker_lost=False,
                  soft_time_limit=300, time_limit=330, max_retries=0, ignore_result=True)
 def run_tool(request_id):
+    from app.services.job_recovery import execution_lock
+    with execution_lock("music", request_id) as acquired:
+        if not acquired:
+            return
+        return _run_tool(request_id)
+
+
+def _run_tool(request_id):
     request_id = UUID(request_id)
     with WorkerSessionLocal() as db:
         row = db.scalar(select(MediaToolRequest).where(MediaToolRequest.id == request_id).with_for_update())
