@@ -19,6 +19,7 @@ from app.services.recognition_access import _keys
 from app.services.source_capacity import configuration, storage
 from app.services.admin_notifications import send_admin_notification
 from app.monitoring.resources import queue_depths
+from app.workers.download_autoscale import read_snapshot as download_pool_status
 
 SAMPLE_SECONDS = 60
 RETRY_SECONDS = 300
@@ -84,7 +85,7 @@ def collect_capacity(thresholds):
     return {"observed_at": now.isoformat(), "window_minutes": REPORT_WINDOW_MINUTES,
             "music": music, "downloads": downloads, "music_errors": errors,
             "shared_active": int(shared_media_active+download_active), "shared_limit": cfg["downloads.queue_limit"],
-            "broker": queue_depths(), "cache_utc_today": stats(), "anti_spam_utc_today": spam_stats(), "disk_guard": disk_status(), "shazam_cooldown_seconds": cooldown}
+            "broker": queue_depths(), "cache_utc_today": stats(), "anti_spam_utc_today": spam_stats(), "disk_guard": disk_status(), "download_pool": download_pool_status(), "shazam_cooldown_seconds": cooldown}
 
 
 def checks(capacity, thresholds):
@@ -131,6 +132,12 @@ def format_report(states, metrics, capacity):
             lines.append(f"فضای آزاد دیسک: {disk['free_bytes']//MIB} MiB | ذخیره حفاظتی: {disk['reserve_bytes']//MIB} MiB | پذیرش فایل جدید: {'فعال' if disk['accepting'] else 'متوقف'}")
         else:
             lines.append("محافظ دیسک: وضعیت نامشخص؛ پذیرش متوقف")
+    pool = capacity.get("download_pool")
+    if pool is not None:
+        if pool.get("available"):
+            lines.append(f"پردازشگر دانلود: {pool['current']}/{pool['maximum']} | RAM آزاد: {pool['available_memory_mib']} MiB | وضعیت: {pool['reason']}")
+        else:
+            lines.append("پردازشگر دانلود: وضعیت Autoscale نامشخص")
     spam = capacity.get("anti_spam_utc_today")
     if spam is not None:
         if spam.get("available") is False:

@@ -38,7 +38,7 @@ def guarded_music_processes(requested, available_mib, download_processes=2):
 def commands(download_processes, music_processes=1):
     base = [sys.executable, "-m", "celery", "-A", "app.workers.celery_app", "worker",
             "--loglevel=INFO", "--prefetch-multiplier=1"]
-    return [base + ["--queues=downloads", f"--concurrency={download_processes}", "--hostname=downloads@%h"],
+    return [base + ["--queues=downloads", f"--concurrency={download_processes}", f"--autoscale={download_processes},1", "--hostname=downloads@%h"],
             base + ["--queues=music,celery", f"--concurrency={music_processes}", "--max-memory-per-child=524288", "--hostname=tools@%h"]]
 
 

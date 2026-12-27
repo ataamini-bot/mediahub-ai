@@ -16,6 +16,7 @@ celery_app.conf.update(
     timezone="UTC",
     enable_utc=True,
     worker_prefetch_multiplier=1,
+    worker_autoscaler="app.workers.download_autoscale:DownloadAutoscaler",
     task_routes={"mediahub.download": {"queue": "downloads"},
                  "media_tools.run": {"queue": "music"}},
     broker_transport_options={
