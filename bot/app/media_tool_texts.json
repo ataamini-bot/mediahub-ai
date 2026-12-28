@@ -403,6 +403,60 @@
     "html": false,
     "scope": "tools"
   },
+  "error_music_sample_silent": {
+    "label": "نمونه تقریباً بی‌صدا است.",
+    "fa": "نمونه ارسالی تقریباً بی‌صدا است. یک بخش واضح‌تر از صدای خودتان یا فایل مجاز بفرستید.",
+    "en": "The sample is nearly silent. Upload a clearer recording or authorized audio file.",
+    "fields": [],
+    "maximum": 3000,
+    "html": false,
+    "scope": "tools"
+  },
+  "error_link_source_verification": {
+    "label": "منبع نیازمند احراز هویت است.",
+    "fa": "دریافت نمونه از این لینک ممکن نیست؛ منبع نیازمند احراز هویت است. در صورت داشتن فایل مجاز، آن را مستقیم بفرستید.",
+    "en": "This source requires verification. If you have an authorized file, upload it directly.",
+    "fields": [],
+    "maximum": 3000,
+    "html": false,
+    "scope": "tools"
+  },
+  "error_link_source_denied": {
+    "label": "دسترسی به منبع ممکن نیست.",
+    "fa": "منبع اجازه دسترسی به نمونه را نمی‌دهد. در صورت داشتن فایل مجاز، آن را مستقیم بفرستید.",
+    "en": "The source denied access to the sample. If you have an authorized file, upload it directly.",
+    "fields": [],
+    "maximum": 3000,
+    "html": false,
+    "scope": "tools"
+  },
+  "error_link_source_rate_limited": {
+    "label": "منبع لینک محدودیت موقت دارد.",
+    "fa": "منبع این لینک موقتاً تعداد درخواست‌ها را محدود کرده است؛ کمی بعد تلاش کنید یا فایل مجاز را مستقیم بفرستید.",
+    "en": "The link source is temporarily rate limited. Try later or upload an authorized file.",
+    "fields": [],
+    "maximum": 3000,
+    "html": false,
+    "scope": "tools"
+  },
+  "error_link_source_no_audio": {
+    "label": "منبع نمونه صوتی ندارد.",
+    "fa": "صدای قابل شناسایی در این رسانه در دسترس نیست. یک نمونه صوتی واضح بفرستید.",
+    "en": "No usable audio is available in this media. Upload a clear audio sample.",
+    "fields": [],
+    "maximum": 3000,
+    "html": false,
+    "scope": "tools"
+  },
+  "error_link_source_missing": {
+    "label": "رسانه در منبع در دسترس نیست.",
+    "fa": "رسانه از منبع در دسترس نیست یا حذف شده است. در صورت داشتن فایل مجاز، آن را مستقیم بفرستید.",
+    "en": "The media is unavailable or removed. If you have an authorized file, upload it directly.",
+    "fields": [],
+    "maximum": 3000,
+    "html": false,
+    "scope": "tools"
+  },
   "error_link_timeout": {
     "label": "دریافت نمونه از لینک بیش از حد طول کشید. فایل یا ویس را",
     "fa": "دریافت نمونه از لینک بیش از حد طول کشید. فایل یا ویس را مستقیم بفرستید. نمونه‌ای به سرویس تشخیص آهنگ ارسال نشده است.",

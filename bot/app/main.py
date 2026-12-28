@@ -3052,6 +3052,10 @@ async def wait_for_download(
                 return job
             failure = RuntimeError(error)
             if verification_required(error):
+                # Song recognition has its own result notice. Preserve the
+                # normal download path and let the music handler explain it.
+                if isinstance(media_info, dict) and isinstance(media_info.get("music"), dict):
+                    raise failure
                 await safe_edit_message(
                     message, download_error_text(failure, formatted=True, stage="worker"), reply_markup=None,
                 )

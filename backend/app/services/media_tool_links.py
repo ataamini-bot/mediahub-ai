@@ -1,5 +1,6 @@
 """Fetch only a short public-link sample, isolated from paid recognition."""
 import os
+import logging
 import re
 import signal
 import subprocess
@@ -8,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from app.services.media_tool_providers import ToolError
+from app.services.media_tool_diagnostics import LINK_FAILURE_EXIT, link_failure_exit
 from app.services.instagram_access import InstagramRateLimited, check_download_access as check_instagram_access, media_downloader
 from app.services.pinterest_links import is_pinterest_host, valid_link, resolve_pin
 
@@ -20,7 +22,8 @@ LINK_HOSTS = {
 }
 MAX_SAMPLE_BYTES = 25 * 1024**2
 SOURCE_EXIT = {75: "instagram_rate_limited", 76: "instagram_backup_pending",
-               77: "instagram_backup_limit", 78: "instagram_backup_unavailable"}
+               77: "instagram_backup_limit", 78: "instagram_backup_unavailable", **LINK_FAILURE_EXIT}
+logger = logging.getLogger(__name__)
 
 
 def normalize_music_link(value):
@@ -68,9 +71,11 @@ def fetch_music_link(url, target, *, timeout=120, seconds=12):
                 path.unlink(missing_ok=True)
     if code in SOURCE_EXIT:
         target.unlink(missing_ok=True)
+        logger.info("Music link sample unavailable: reason=%s", SOURCE_EXIT[code])
         raise ToolError(SOURCE_EXIT[code])
     if code or not target.is_file() or target.is_symlink() or not 0 < target.stat().st_size < MAX_SAMPLE_BYTES:
         target.unlink(missing_ok=True)
+        logger.info("Music link sample unavailable: reason=link_unavailable")
         raise ToolError("link_unavailable")
     return target
 
@@ -117,7 +122,7 @@ if __name__ == "__main__":
         download_link_sample(sys.argv[1], Path(sys.argv[2]), seconds=int(sys.argv[3]) if len(sys.argv) > 3 else 12)
     except InstagramRateLimited as exc:
         sys.exit(next((code for code, name in SOURCE_EXIT.items() if name == exc.code), 78))
-    except Exception:
+    except Exception as exc:
         # Parent maps this to a fixed user-visible error, without upstream
         # URLs, cookies, headers, or provider secrets in process output.
-        sys.exit(1)
+        sys.exit(link_failure_exit(exc))

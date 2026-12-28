@@ -560,7 +560,7 @@ async def run_track_download(message, telegram_id, request_id, index, output_for
 
 
 async def _show_music_notice(message, status_message, exc):
-    body = source_notice(exc, ui_language.get(), formatted=True, stage="music")
+    body = source_notice(exc, ui_language.get(), formatted=True, stage="music_download")
     if status_message is None:
         await message.answer(body, parse_mode="HTML")
     else:

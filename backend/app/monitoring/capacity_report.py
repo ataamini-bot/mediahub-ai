@@ -77,7 +77,9 @@ def collect_capacity(thresholds):
         errors = dict(db.execute(select(MediaToolRequest.error_code, func.count()).where(
             MediaToolRequest.kind == "music", MediaToolRequest.created_at >= since,
             MediaToolRequest.error_code.in_(("provider_rate_limited", "provider_queue_busy", "provider_temporarily_unavailable",
-                                            "link_unavailable", "music_not_found", "tool_failed", "provider_uncertain", "queue_expired"))
+                                            "link_unavailable", "link_source_verification", "link_source_denied",
+                                            "link_source_rate_limited", "link_source_no_audio", "link_source_missing",
+                                            "music_sample_silent", "music_not_found", "tool_failed", "provider_uncertain", "queue_expired"))
         ).group_by(MediaToolRequest.error_code)).all())
     music.update(active=int(music_active), pending=int(music_pending), oldest_wait_seconds=_age(now, oldest_music),
                  limit=music_queue_capacity(cfg["downloads.queue_limit"], cfg["downloads.music_queue_limit"]))

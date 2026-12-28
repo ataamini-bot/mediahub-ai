@@ -274,7 +274,8 @@ async def test_music_download_verification_never_sends_a_file(notice, monkeypatc
     row = {"kind": "music", "status": "completed", "result": {"candidates": [{"duration": 120}]}}
     await media_tools.run_track_download(message, 42, uuid4().hex, 0, "mp3", row=row)
     final = message.answer if stage == "submission" else message.edit_text
-    assert final.await_args.args[0] == notice
+    from app.utils.download_notice import source_notice
+    assert final.await_args.args[0] == source_notice(RAW, ui_language.get(), formatted=True, stage="music_download")
     post.assert_awaited_once()
     main.send_downloaded_file.assert_not_awaited()
     assert not media_tools._song_downloads_in_progress

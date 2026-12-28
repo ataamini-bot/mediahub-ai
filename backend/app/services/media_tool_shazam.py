@@ -1,6 +1,9 @@
 """At most three distinct 12-second fingerprints; no retry of service errors."""
 import asyncio
 import io
+import logging
+from array import array
+import sys
 import json
 import re
 import time
@@ -13,6 +16,8 @@ from app.services.media_tool_providers import ToolError, recognition_sample
 RECOGNITION_TIMEOUT = 45
 RECOGNITION_BUDGET = 90
 MAX_RESPONSE_BYTES = 2 * 1024**2
+NEAR_SILENCE_PEAK = 16  # about -66 dBFS; only near-digital silence
+logger = logging.getLogger(__name__)
 
 
 class RecognitionClient:
@@ -117,14 +122,28 @@ def sample_windows(sample):
             yield content.getvalue()
 
 
+def near_silent(content):
+    """Conservative PCM peak check; no gain changes or speech filtering."""
+    with wave.open(io.BytesIO(content), "rb") as audio:
+        frames = array("h")
+        frames.frombytes(audio.readframes(audio.getnframes()))
+    if sys.byteorder != "little":
+        frames.byteswap()
+    return not frames or (min(frames) >= -NEAR_SILENCE_PEAK and max(frames) <= NEAR_SILENCE_PEAK)
+
+
 def recognize_shazam(source, *, check_cancelled=None):
     sample = source.parent / "sample.wav"
     deadline = time.monotonic() + RECOGNITION_BUDGET
+    attempted = silent = 0
     try:
         recognition_sample(source, sample, seconds=36)
         for content in sample_windows(sample):
             if check_cancelled:
                 check_cancelled()
+            if near_silent(content):
+                silent += 1
+                continue
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ToolError("provider_uncertain")
@@ -133,16 +152,20 @@ def recognize_shazam(source, *, check_cancelled=None):
                 return await asyncio.wait_for(recognize_sample(content),
                     timeout=min(RECOGNITION_TIMEOUT, remaining))
 
+            attempted += 1
             response = asyncio.run(bounded())
             try:
                 return track_identity(response)
             except ToolError as exc:
                 if exc.code != "music_not_found":
                     raise
+        if not attempted:
+            raise ToolError("music_sample_silent" if silent else "invalid_audio")
         raise ToolError("music_not_found")
     except (TimeoutError, httpx.TimeoutException, httpx.TransportError):
         raise ToolError("provider_uncertain") from None
     except (ValueError, OSError, wave.Error, EOFError):
         raise ToolError("invalid_audio") from None
     finally:
+        logger.info("Music sample diagnostics: windows_attempted=%s silent_skipped=%s", attempted, silent)
         sample.unlink(missing_ok=True)
