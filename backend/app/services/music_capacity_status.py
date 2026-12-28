@@ -4,6 +4,7 @@ from sqlalchemy import func, select
 from app.db.worker_session import WorkerSessionLocal
 from app.models.media_tool import MediaToolRequest
 from app.services.music_recognition_cache import stats
+from app.services.music_download_backoff import youtube_music_backoff_active, COOLDOWN_SECONDS
 from app.services.media_tool_config import read_worker_config
 from app.services.media_tools import music_queue_capacity
 from app.services.source_capacity import configuration, storage
@@ -16,6 +17,7 @@ def status():
     memory = available_memory_mib()
     with WorkerSessionLocal() as db:
         tool = read_worker_config(db, "music")
+        youtube_backoff = youtube_music_backoff_active(db)
         states = dict(db.execute(select(MediaToolRequest.status, func.count()).where(
             MediaToolRequest.kind == "music", MediaToolRequest.status.in_(("pending", "processing")))
             .group_by(MediaToolRequest.status)).all())
@@ -28,7 +30,8 @@ def status():
             "recognition_interval_ms": config["downloads.recognition_interval_ms"], "shazam_cooldown_seconds": cooldown, "provider_outage_seconds": outages,
             "configured_music_queue_limit": config["downloads.music_queue_limit"],
             "effective_music_queue_limit": music_queue_capacity(config["downloads.queue_limit"], config["downloads.music_queue_limit"]),
-            "configured_daily_limit": tool["global_daily"], "provider": tool["provider"]}
+            "configured_daily_limit": tool["global_daily"], "provider": tool["provider"],
+            "youtube_music_cache_only": youtube_backoff, "youtube_music_backoff_window_seconds": COOLDOWN_SECONDS}
 
 
 if __name__ == "__main__":

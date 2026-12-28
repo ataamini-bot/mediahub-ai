@@ -161,6 +161,8 @@ async def download_song(request_id: UUID, data: SongDownload, db: AsyncSession =
     from app.schemas.download import DownloadResponse
     from app.services.download import DownloadService, DownloadFormatError
     from app.services.download_access import DownloadAccessError
+    from app.services.download_capacity import CachedOutputExpired
+    from app.services.music_download_backoff import cache_only_for_music
     try:
         row = await owned(db, request_id, data.telegram_id, lock=True)
     except MediaToolError as exc:
@@ -190,6 +192,7 @@ async def download_song(request_id: UUID, data: SongDownload, db: AsyncSession =
     if data.candidate >= len(candidates):
         raise HTTPException(422, {"code": "invalid_candidate"})
     url = candidates[data.candidate]["url"]
+    cache_only = await cache_only_for_music(db, url)
     await enforce_media_rate("download", data.telegram_id)
     row.download_state = "starting"
     row.downloads = {**(row.downloads or {}), selection_key: {"state": "starting"}}
@@ -199,13 +202,18 @@ async def download_song(request_id: UUID, data: SongDownload, db: AsyncSession =
         # ordinary audio downloader. An uploaded clip can never reach here.
         job = await DownloadService(db).create_job(source_url=url, telegram_id=data.telegram_id,
                     media_type="audio", output_format=data.output_format,
-                    delivery_kind="audio" if data.output_format in {"mp3", "m4a"} else "document")
+                    delivery_kind="audio" if data.output_format in {"mp3", "m4a"} else "document",
+                    **({"cache_only": True} if cache_only else {}))
     except (DownloadAccessError, DownloadFormatError) as exc:
         await db.rollback()
         row = await owned(db, request_id, data.telegram_id, lock=True)
         row.download_state = "rejected"
         row.downloads = {**(row.downloads or {}), selection_key: previous_selection or {"state": "rejected"}}
         await db.commit()
+        if cache_only and isinstance(exc, CachedOutputExpired):
+            # Keep the recognized identity and previous selection. The new
+            # uncommitted job has been rolled back; no worker was dispatched.
+            raise HTTPException(503, {"code": "youtube_human_check"}) from exc
         if isinstance(exc, DownloadAccessError):
             raise HTTPException(exc.status_code, exc.detail()) from exc
         raise HTTPException(422, {"code": "unsupported_format"}) from exc
