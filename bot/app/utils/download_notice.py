@@ -56,8 +56,8 @@ def source_notice(error: object, language: str, *, formatted: bool = False, stag
     log_download_issue(error, stage)
     if stage == "music_download" and verification_required(error):
         title = "Song identified; file unavailable" if english else "آهنگ شناسایی شد؛ فایل در دسترس نیست"
-        body = ("The source requires verification. The song and artist information remain available."
-                if english else "منبع فایل نیازمند احراز هویت است. اطلاعات آهنگ و خواننده همچنان در دسترس است.")
+        body = ("The song and artist information remain available."
+                if english else "اطلاعات آهنگ و خواننده همچنان در دسترس است.")
         if formatted:
             title = f"<b>{title}</b>"
         return f"🎵 {title}\n\n{body}"
