@@ -4,6 +4,7 @@ from sqlalchemy import func, select
 from app.db.worker_session import WorkerSessionLocal
 from app.models.media_tool import MediaToolRequest
 from app.services.music_recognition_cache import stats
+from app.services.music_delivery_metrics import collect as music_delivery_metrics
 from app.services.music_download_backoff import youtube_music_backoff_active, COOLDOWN_SECONDS
 from app.services.media_tool_config import read_worker_config
 from app.services.media_tools import music_queue_capacity
@@ -31,7 +32,7 @@ def status():
             "configured_music_queue_limit": config["downloads.music_queue_limit"],
             "effective_music_queue_limit": music_queue_capacity(config["downloads.queue_limit"], config["downloads.music_queue_limit"]),
             "configured_daily_limit": tool["global_daily"], "provider": tool["provider"],
-            "youtube_music_cache_only": youtube_backoff, "youtube_music_backoff_window_seconds": COOLDOWN_SECONDS}
+            "music_delivery": music_delivery_metrics(), "youtube_music_cache_only": youtube_backoff, "youtube_music_backoff_window_seconds": COOLDOWN_SECONDS}
 
 
 if __name__ == "__main__":

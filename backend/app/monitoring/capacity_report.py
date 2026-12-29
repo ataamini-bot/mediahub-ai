@@ -13,6 +13,7 @@ from app.models.media_tool import MediaToolRequest
 from app.services.download_capacity import ACTIVE
 from app.services.media_tools import music_queue_capacity
 from app.services.music_recognition_cache import stats
+from app.services.music_delivery_metrics import collect as music_delivery_metrics
 from app.services.media_spam import stats as spam_stats
 from app.services.disk_guard import status as disk_status, MIB
 from app.services.job_recovery import stats as recovery_stats
@@ -88,7 +89,7 @@ def collect_capacity(thresholds):
         cooldown = max(0, client.ttl(_keys("shazamio")[1]))
         outages = {provider: max(0, client.ttl(outage_key(provider))) for provider in ("shazamio", "audd")}
     return {"observed_at": now.isoformat(), "window_minutes": REPORT_WINDOW_MINUTES,
-            "music": music, "downloads": downloads, "music_errors": errors, "interrupted_downloads": int(interrupted or 0), "recovery_utc_today": recovery_stats(),
+            "music": music, "downloads": downloads, "music_delivery": music_delivery_metrics(), "music_errors": errors, "interrupted_downloads": int(interrupted or 0), "recovery_utc_today": recovery_stats(),
             "shared_active": int(shared_media_active+download_active), "shared_limit": cfg["downloads.queue_limit"],
             "broker": queue_depths(), "cache_utc_today": stats(), "anti_spam_utc_today": spam_stats(), "disk_guard": disk_status(), "download_pool": download_pool_status(), "shazam_cooldown_seconds": cooldown, "provider_outage_seconds": outages}
 
@@ -161,6 +162,22 @@ def format_report(states, metrics, capacity):
         else:
             lines.append(f"بازیابی صف (UTC امروز): دانلود {recovery.get('downloads_republished',0)} | موزیک {recovery.get('music_republished',0)}")
         lines.append(f"دانلودهای متوقف‌شده بر اثر قطع پردازش (۶۰ دقیقه): {capacity.get('interrupted_downloads',0)}")
+    delivery = capacity.get("music_delivery")
+    if delivery and delivery.get("available"):
+        total = delivery["totals"]
+        percent = total["success_percent"]
+        rate = f"{percent}٪" if percent is not None else "بدون نمونه"
+        lines += ["", f"🎵 فایل کامل آهنگ ({delivery['window_minutes']} دقیقه؛ آخرین Job هر درخواست):",
+                  f"دانلود موفق {total['completed']} | ناموفق {total['failed']} | تحویل {total['delivered']} | نرخ دانلود {rate}",
+                  f"ارسال تأییدنشده {total['unconfirmed']} | ارسال آغازنشده {total['not_started']} | بدون Job {delivery['recognized_without_job']} (ردشده {delivery['rejected_without_job']})",
+                  f"خطای HUMAN_CHECK: {total['human_check']}"]
+        sources = sorted(delivery["sources"].items(), key=lambda item: (-item[1]["submitted"], item[0]))
+        for source, row in sources[:5]:
+            lines.append(f"{source}: موفق {row['completed']} | ناموفق {row['failed']} | تحویل {row['delivered']}")
+        if len(sources) > 5:
+            lines.append(f"{len(sources)-5} منبع دیگر در music_capacity_status")
+    elif delivery:
+        lines.append("آمار تحویل فایل موزیک‌یاب: نامشخص")
     if capacity["music_errors"]:
         lines.append("خطاهای ثبت‌شده موزیک‌یاب: " + " | ".join(f"{k}: {v}" for k,v in sorted(capacity["music_errors"].items())))
     return "\n".join(lines)

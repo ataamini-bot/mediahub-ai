@@ -513,6 +513,11 @@ async def run_track_download(message, telegram_id, request_id, index, output_for
         if stage == "download" and verification_required(exc):
             await _show_music_notice(message, status_message, exc)
             return
+        if stage == "delivery" and status_message is not None:
+            logger.warning("Music download failed: request=%s, job=%s, stage=%s, error=%s",
+                           request_id, job_id, stage, type(exc).__name__)
+            await update_music_card(status_message, html.escape(text('telegram_delivery_could_not_be')))
+            return
         code = error_code(exc) or "tool_failed"
         if code in {"weekly_download_limit_reached", "daily_download_limit_reached", "concurrent_download_limit_reached",
                     "download_file_size_limit_exceeded", "download_user_blocked", "download_plan_unavailable"}:
@@ -520,13 +525,24 @@ async def run_track_download(message, telegram_id, request_id, index, output_for
                                  reply_markup=_download_runtime_function("download_error_markup")(exc))
         else:
             notice = source_notice(exc, ui_language.get(), stage="music") if code == "media_rate_limited" else friendly_error(code)
-            await message.answer(notice)
+            if status_message is not None:
+                await update_music_card(status_message, html.escape(notice))
+            else:
+                await message.answer(notice)
     except asyncio.TimeoutError:
         if stage == "delivery":
-            await message.answer(friendly_error("delivery_started"))
+            body = text('telegram_delivery_could_not_be')
+            if status_message is not None:
+                await update_music_card(status_message, html.escape(body))
+            else:
+                await message.answer(body)
             return
-        await message.answer(text('the_download_watch_timed_out'),
-            reply_markup=keyboard([[(text('check_download'), f"tool:audio:{request_id}:{index}:{output_format}")]]))
+        body = text('the_download_watch_timed_out')
+        markup = keyboard([[(text('check_download'), f"tool:audio:{request_id}:{index}:{output_format}")]])
+        if status_message is not None:
+            await update_music_card(status_message, html.escape(body), reply_markup=markup)
+        else:
+            await message.answer(body, reply_markup=markup)
     except Exception as exc:
         # Worker errors used to escape this callback, leaving the user waiting
         # forever. Do not expose upstream URLs, tokens or response bodies.

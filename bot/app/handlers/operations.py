@@ -70,6 +70,28 @@ def capacity_lines(capacity):
         lines.append(name+": "+" | ".join(f"{label} {safe(value)}" for label,value in zip(labels,values)))
     lines.append(("Shared queue" if en else "صف مشترک")+f": {safe(capacity['shared_active'])}/{safe(capacity['shared_limit'])}")
     lines.append("Shazam cooldown (s): "+safe(capacity["shazam_cooldown_seconds"]))
+    report = capacity.get("music_delivery")
+    if report and report.get("available"):
+        total = report["totals"]
+        lines.append(f"🎵 Full song ({safe(report['window_minutes'])} min; latest job)" if en else
+                     f"🎵 فایل کامل آهنگ ({safe(report['window_minutes'])} دقیقه؛ آخرین Job)")
+        labels = ("downloaded", "failed", "delivered", "unconfirmed", "not started") if en else ("دانلود موفق", "ناموفق", "تحویل", "تأییدنشده", "ارسال آغازنشده")
+        lines.append(" | ".join(f"{label} {safe(total[key])}" for label, key in
+            zip(labels, ("completed", "failed", "delivered", "unconfirmed", "not_started"))))
+        rate = total["success_percent"]
+        if rate is not None:
+            lines.append(("Download success" if en else "نرخ موفقیت دانلود") + f": {safe(rate)}%")
+        lines.append("HUMAN_CHECK: " + safe(total["human_check"]) + " | " +
+                     ("No job" if en else "بدون Job") + f": {safe(report['recognized_without_job'])}")
+        sources = sorted(report["sources"].items(), key=lambda item: (-item[1]["submitted"], item[0]))
+        for source, row in sources[:5]:
+            labels = ("OK", "failed", "sent") if en else ("موفق", "ناموفق", "تحویل")
+            lines.append(safe(source) + ": " + " | ".join(f"{label} {safe(row[key])}" for label, key in
+                         zip(labels, ("completed", "failed", "delivered"))))
+        if len(sources) > 5:
+            lines.append(f"+{len(sources)-5} " + ("more sources in music_capacity_status" if en else "منبع دیگر در music_capacity_status"))
+    elif report:
+        lines.append("Music delivery stats unavailable" if en else "آمار تحویل فایل موزیک‌یاب نامشخص")
     return lines
 
 PERIODS = {"1yr": "۱ سال", "6mo": "۶ ماه", "3mo": "۳ ماه", "1mo": "۱ ماه", "7d": "۷ روز", "today": "روزانه", "all": "همه", "custom": "بازه دلخواه"}
